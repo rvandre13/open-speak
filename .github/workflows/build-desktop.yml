@@ -36,10 +36,20 @@ jobs:
           npm test
 
       - name: Build Open Speak Desktop Installer (.exe / .msi)
+        shell: pwsh
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: npx --yes @tauri-apps/cli@2 build
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
+            Write-Host "TAURI_SIGNING_PRIVATE_KEY nao configurada — compilando instalador sem assinatura de auto-update..."
+            Remove-Item Env:TAURI_SIGNING_PRIVATE_KEY -ErrorAction SilentlyContinue
+            Remove-Item Env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD -ErrorAction SilentlyContinue
+            npx --yes @tauri-apps/cli@2 build --config '{"bundle":{"createUpdaterArtifacts":false}}'
+          } else {
+            Write-Host "TAURI_SIGNING_PRIVATE_KEY encontrada — compilando instalador assinado para auto-update..."
+            npx --yes @tauri-apps/cli@2 build
+          }
 
       - name: Prepare direct installer & updater manifest (latest.json)
         shell: pwsh
