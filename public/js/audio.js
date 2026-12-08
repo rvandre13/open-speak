@@ -38,17 +38,17 @@ export class AudioEngine {
     this.pttPressed = false;
     this.speaking = false;
     this.lastVoiceDetectedAt = 0;
-    this.vadHoldMs = 260;
+    this.vadHoldMs = 340;
 
     // Perfis de supressão: 'off' | 'standard' | 'ai-gamer'
     this.noiseProfile = 'ai-gamer';
     this.keyboardGuard = true;
-    this.aiSensitivity = 0.62; // 0.35..0.85
+    this.aiSensitivity = 0.54; // 0.35..0.85
 
     this.inputDeviceId = 'default';
     this.outputDeviceId = 'default';
     this.noiseSuppression = true;
-    this.echoCancellation = true;
+    this.echoCancellation = false;
     this.autoGainControl = true;
     this.cuesEnabled = true;
     this.micTesting = false;
@@ -186,7 +186,7 @@ export class AudioEngine {
       }
 
       if (!this.workletLoaded) {
-        await this.ctx.audioWorklet.addModule('/js/noiseWorklet.js?v=2');
+        await this.ctx.audioWorklet.addModule('/js/noiseWorklet.js?v=3');
         this.workletLoaded = true;
       }
 
@@ -303,10 +303,11 @@ export class AudioEngine {
 
     // No modo IA Gamer, desativamos o filtro genérico do navegador para o RNNoise trabalhar com sinal puro
     const useBrowserNs = this.noiseProfile === 'standard';
+    const useEchoCancel = this.echoCancellation && !this.micTesting;
 
     const audioConstraints = {
       channelCount: 1,
-      echoCancellation: this.echoCancellation,
+      echoCancellation: useEchoCancel,
       noiseSuppression: useBrowserNs,
       autoGainControl: this.autoGainControl
     };
@@ -621,6 +622,11 @@ export class AudioEngine {
     this.micTesting = Boolean(enabled);
     if (this.loopbackGain && this.ctx) {
       this.loopbackGain.gain.setTargetAtTime(this.micTesting ? 0.9 : 0, this.ctx.currentTime, 0.02);
+    }
+    // Pausa o cancelamento de eco durante o teste local para o AEC não picotar o retorno da própria voz
+    const track = this.rawMicStream?.getAudioTracks?.()[0];
+    if (track && typeof track.applyConstraints === 'function' && this.echoCancellation) {
+      track.applyConstraints({ echoCancellation: !this.micTesting }).catch(() => {});
     }
   }
 

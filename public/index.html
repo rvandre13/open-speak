@@ -365,9 +365,9 @@
           </label>
           <div class="row-between" style="margin-top: 8px;">
             <label for="slider-ai-strictness" class="muted-text">Rigor anti-teclado/batidas</label>
-            <span id="ai-strictness-label" class="mono-badge">62%</span>
+            <span id="ai-strictness-label" class="mono-badge">54%</span>
           </div>
-          <input id="slider-ai-strictness" type="range" min="35" max="85" value="62" />
+          <input id="slider-ai-strictness" type="range" min="35" max="85" value="54" />
           <div class="row-between" style="margin-top: 6px;">
             <span class="muted-text">Detecção de Voz por IA</span>
             <span id="ai-vad-prob-label" class="mono-badge">0%</span>
@@ -380,8 +380,8 @@
 
         <div class="checkbox-grid">
           <label class="checkbox-row">
-            <input id="check-echo" type="checkbox" checked />
-            <span>Cancelamento de eco</span>
+            <input id="check-echo" type="checkbox" />
+            <span>Cancelamento de eco (caixa de som)</span>
           </label>
           <label class="checkbox-row">
             <input id="check-agc" type="checkbox" checked />
@@ -461,7 +461,7 @@
           </div>
           <div class="row-between">
             <span class="muted-text">Versão</span>
-            <span class="mono-badge">v1.3.0</span>
+            <span class="mono-badge">v1.3.1</span>
           </div>
         </div>
 
@@ -541,6 +541,6 @@
   <!-- Toast de Notificação -->
   <div id="toast" class="toast hidden" role="status"></div>
 
-  <script type="module" src="/js/app.js?v=9"></script>
+  <script type="module" src="/js/app.js?v=10"></script>
 </body>
 </html>

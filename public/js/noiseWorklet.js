@@ -10,8 +10,8 @@ class OpenSpeakDenoiserProcessor extends AudioWorkletProcessor {
 
     this.aiEnabled = true;
     this.keyboardGuard = true;
-    this.vadProbThreshold = 0.62;
-    this.speechHoldFrames = 26; // ~260ms de hold suave para não cortar final de palavras
+    this.vadProbThreshold = 0.54;
+    this.speechHoldFrames = 34; // ~340ms de hold suave para não cortar sílabas ou final de palavras
 
     this.wasmReady = false;
     this.wasmExports = null;

@@ -1,7 +1,8 @@
-import { AudioEngine } from './audio.js?v=9';
-import { RtcManager } from './rtc.js?v=9';
+import { AudioEngine } from './audio.js?v=10';
+import { RtcManager } from './rtc.js?v=10';
 
 const PREFS_KEY = 'openspeak_prefs_v1';
+const AUDIO_MIGRATION_VERSION = 2;
 const IS_TAURI = Boolean(
   window.__TAURI__?.core ||
     window.location.hostname === 'tauri.localhost' ||
@@ -9,6 +10,7 @@ const IS_TAURI = Boolean(
 );
 
 const DEFAULT_PREFS = {
+  audioMigrationVersion: AUDIO_MIGRATION_VERSION,
   nickname: '',
   serverUrl: '',
   bookmarks: [],
@@ -22,8 +24,8 @@ const DEFAULT_PREFS = {
   outputDeviceId: 'default',
   noiseProfile: 'ai-gamer',
   keyboardGuard: true,
-  aiSensitivity: 62,
-  echoCancellation: true,
+  aiSensitivity: 54,
+  echoCancellation: false,
   autoGainControl: true,
   cuesEnabled: true,
   masterVolume: 100,
@@ -36,7 +38,7 @@ function loadPrefs() {
     const raw = localStorage.getItem(PREFS_KEY);
     if (!raw) return { ...DEFAULT_PREFS, bookmarks: [], sessionsByServer: {}, credentialsByServer: {} };
     const parsed = JSON.parse(raw);
-    return {
+    const merged = {
       ...DEFAULT_PREFS,
       ...parsed,
       bookmarks: Array.isArray(parsed.bookmarks) ? parsed.bookmarks : [],
@@ -45,6 +47,16 @@ function loadPrefs() {
       volumesByNick: { ...(parsed.volumesByNick || {}) },
       lastNonZeroVolByNick: { ...(parsed.lastNonZeroVolByNick || {}) }
     };
+    // Migração única: desliga cancelamento de eco antigo que causava microcortes em headsets
+    if ((parsed.audioMigrationVersion || 0) < AUDIO_MIGRATION_VERSION) {
+      merged.echoCancellation = false;
+      merged.aiSensitivity = 54;
+      merged.audioMigrationVersion = AUDIO_MIGRATION_VERSION;
+      try {
+        localStorage.setItem(PREFS_KEY, JSON.stringify(merged));
+      } catch {}
+    }
+    return merged;
   } catch {
     return { ...DEFAULT_PREFS, bookmarks: [], sessionsByServer: {}, credentialsByServer: {} };
   }
