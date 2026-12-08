@@ -7,6 +7,47 @@ const { Pool } = pg;
 
 export const VALID_ROLES = new Set(['user', 'mod', 'admin']);
 
+export const MOD_PERMISSION_KEYS = [
+  'moveUsers',
+  'serverMute',
+  'kickUsers',
+  'banUsers',
+  'deleteTempChannels',
+  'manageChannels'
+];
+
+export const DEFAULT_MOD_PERMISSIONS = {
+  moveUsers: true,
+  serverMute: true,
+  kickUsers: true,
+  banUsers: false,
+  deleteTempChannels: true,
+  manageChannels: false
+};
+
+export function sanitizeModPermissions(raw = {}) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const result = {};
+  for (const key of MOD_PERMISSION_KEYS) {
+    result[key] = typeof src[key] === 'boolean' ? src[key] : DEFAULT_MOD_PERMISSIONS[key];
+  }
+  return result;
+}
+
+export function resolvePermissions(role, customPerms = null) {
+  if (role === 'admin') {
+    const all = {};
+    for (const key of MOD_PERMISSION_KEYS) all[key] = true;
+    return all;
+  }
+  if (role === 'mod') {
+    return sanitizeModPermissions(customPerms);
+  }
+  const none = {};
+  for (const key of MOD_PERMISSION_KEYS) none[key] = false;
+  return none;
+}
+
 export function canMoveOrModerate(actorRole, targetRole) {
   if (actorRole === 'admin') return true;
   if (actorRole === 'mod') return targetRole === 'user';
@@ -79,8 +120,9 @@ export class UserStore {
 
     this.pool = null;
     this.storageType = this.databaseUrl ? 'postgresql' : this.filePath ? 'json' : 'memory';
-    this.accounts = new Map(); // usernameLower -> { username, passwordHash, role, createdAt }
+    this.accounts = new Map(); // usernameLower -> { username, passwordHash, role, permissions, createdAt }
     this.bans = new Map(); // ip -> { ip, nickname, reason, by, bannedAt }
+    this.channels = new Map(); // channelId -> { id, name, description, isCategory, parentId, passwordHash, order, createdAt }
     this.initialized = false;
   }
 
@@ -102,8 +144,13 @@ export class UserStore {
           username TEXT NOT NULL,
           password_hash TEXT NOT NULL,
           role TEXT NOT NULL DEFAULT 'user',
+          permissions TEXT,
           created_at BIGINT NOT NULL
         );
+      `);
+
+      await this.pool.query(`
+        ALTER TABLE openspeak_users ADD COLUMN IF NOT EXISTS permissions TEXT;
       `);
 
       await this.pool.query(`
@@ -116,14 +163,35 @@ export class UserStore {
         );
       `);
 
+      await this.pool.query(`
+        CREATE TABLE IF NOT EXISTS openspeak_channels (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          description TEXT NOT NULL DEFAULT '',
+          is_category BOOLEAN NOT NULL DEFAULT FALSE,
+          parent_id TEXT,
+          password_hash TEXT,
+          sort_order INT NOT NULL DEFAULT 0,
+          created_at BIGINT NOT NULL
+        );
+      `);
+
       const usersRes = await this.pool.query(
-        'SELECT username_lower, username, password_hash, role, created_at FROM openspeak_users'
+        'SELECT username_lower, username, password_hash, role, permissions, created_at FROM openspeak_users'
       );
       for (const row of usersRes.rows) {
+        let parsedPerms = null;
+        if (row.permissions) {
+          try {
+            parsedPerms = JSON.parse(row.permissions);
+          } catch {}
+        }
+        const role = VALID_ROLES.has(row.role) ? row.role : 'user';
         this.accounts.set(row.username_lower, {
           username: row.username,
           passwordHash: row.password_hash,
-          role: VALID_ROLES.has(row.role) ? row.role : 'user',
+          role,
+          permissions: role === 'mod' ? sanitizeModPermissions(parsedPerms) : null,
           createdAt: Number(row.created_at) || Date.now()
         });
       }
@@ -138,6 +206,22 @@ export class UserStore {
           reason: row.reason,
           by: row.banned_by,
           bannedAt: Number(row.banned_at) || Date.now()
+        });
+      }
+
+      const chRes = await this.pool.query(
+        'SELECT id, name, description, is_category, parent_id, password_hash, sort_order, created_at FROM openspeak_channels ORDER BY sort_order ASC, created_at ASC'
+      );
+      for (const row of chRes.rows) {
+        this.channels.set(row.id, {
+          id: row.id,
+          name: row.name,
+          description: row.description || '',
+          isCategory: Boolean(row.is_category),
+          parentId: row.parent_id || null,
+          passwordHash: row.password_hash || null,
+          order: Number(row.sort_order) || 0,
+          createdAt: Number(row.created_at) || Date.now()
         });
       }
 
@@ -180,10 +264,12 @@ export class UserStore {
       for (const item of list) {
         if (!item?.username || !item?.passwordHash) continue;
         const key = String(item.username).toLowerCase();
+        const role = VALID_ROLES.has(item.role) ? item.role : 'user';
         this.accounts.set(key, {
           username: String(item.username),
           passwordHash: String(item.passwordHash),
-          role: VALID_ROLES.has(item.role) ? item.role : 'user',
+          role,
+          permissions: role === 'mod' ? sanitizeModPermissions(item.permissions) : null,
           createdAt: Number(item.createdAt) || Date.now()
         });
       }
@@ -198,6 +284,20 @@ export class UserStore {
           bannedAt: Number(b.bannedAt) || Date.now()
         });
       }
+      const channels = Array.isArray(parsed?.channels) ? parsed.channels : [];
+      for (const ch of channels) {
+        if (!ch?.id || !ch?.name) continue;
+        this.channels.set(String(ch.id), {
+          id: String(ch.id),
+          name: String(ch.name),
+          description: String(ch.description || ''),
+          isCategory: Boolean(ch.isCategory),
+          parentId: ch.parentId ? String(ch.parentId) : null,
+          passwordHash: ch.passwordHash ? String(ch.passwordHash) : null,
+          order: Number(ch.order) || 0,
+          createdAt: Number(ch.createdAt) || Date.now()
+        });
+      }
     } catch (err) {
       console.warn('Aviso ao ler arquivo de contas:', err.message);
     }
@@ -209,7 +309,8 @@ export class UserStore {
     fs.mkdirSync(dir, { recursive: true });
     const payload = {
       users: Array.from(this.accounts.values()),
-      bans: Array.from(this.bans.values())
+      bans: Array.from(this.bans.values()),
+      channels: Array.from(this.channels.values())
     };
     const tmpPath = `${this.filePath}.tmp`;
     fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), 'utf-8');
@@ -217,13 +318,14 @@ export class UserStore {
   }
 
   async persistAccount(key, acc) {
+    const permsJson = acc.role === 'mod' ? JSON.stringify(sanitizeModPermissions(acc.permissions)) : null;
     if (this.pool) {
       await this.pool.query(
-        `INSERT INTO openspeak_users (username_lower, username, password_hash, role, created_at)
-         VALUES ($1, $2, $3, $4, $5)
+        `INSERT INTO openspeak_users (username_lower, username, password_hash, role, permissions, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6)
          ON CONFLICT (username_lower)
-         DO UPDATE SET username = EXCLUDED.username, password_hash = EXCLUDED.password_hash, role = EXCLUDED.role`,
-        [key, acc.username, acc.passwordHash, acc.role, acc.createdAt]
+         DO UPDATE SET username = EXCLUDED.username, password_hash = EXCLUDED.password_hash, role = EXCLUDED.role, permissions = EXCLUDED.permissions`,
+        [key, acc.username, acc.passwordHash, acc.role, permsJson, acc.createdAt]
       );
     } else {
       this.saveJson();
@@ -389,8 +491,79 @@ export class UserStore {
       return { ok: false, code: 'ACCOUNT_NOT_FOUND', error: 'Conta não encontrada.' };
     }
     acc.role = nextRole;
+    if (nextRole === 'mod') {
+      acc.permissions = sanitizeModPermissions(acc.permissions);
+    } else {
+      acc.permissions = null;
+    }
     await this.persistAccount(key, acc);
     return { ok: true, account: this.serializeAccount(acc) };
+  }
+
+  async setPermissions(username, rawPermissions) {
+    const key = String(username || '').toLowerCase();
+    const acc = this.accounts.get(key);
+    if (!acc) {
+      return { ok: false, code: 'ACCOUNT_NOT_FOUND', error: 'Conta não encontrada.' };
+    }
+    if (acc.role !== 'mod') {
+      return { ok: false, code: 'NOT_A_MOD', error: 'Permissões personalizadas aplicam-se apenas a Moderadores.' };
+    }
+    acc.permissions = sanitizeModPermissions(rawPermissions);
+    await this.persistAccount(key, acc);
+    return { ok: true, account: this.serializeAccount(acc) };
+  }
+
+  async saveChannel(channel) {
+    if (!channel?.id) return;
+    const record = {
+      id: String(channel.id),
+      name: String(channel.name),
+      description: String(channel.description || ''),
+      isCategory: Boolean(channel.isCategory),
+      parentId: channel.parentId ? String(channel.parentId) : null,
+      passwordHash: channel.passwordHash ? String(channel.passwordHash) : null,
+      order: Number(channel.order) || 0,
+      createdAt: Number(channel.createdAt) || Date.now()
+    };
+    this.channels.set(record.id, record);
+    if (this.pool) {
+      await this.pool.query(
+        `INSERT INTO openspeak_channels (id, name, description, is_category, parent_id, password_hash, sort_order, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         ON CONFLICT (id)
+         DO UPDATE SET name = EXCLUDED.name, description = EXCLUDED.description, is_category = EXCLUDED.is_category,
+                       parent_id = EXCLUDED.parent_id, password_hash = EXCLUDED.password_hash, sort_order = EXCLUDED.sort_order`,
+        [
+          record.id,
+          record.name,
+          record.description,
+          record.isCategory,
+          record.parentId,
+          record.passwordHash,
+          record.order,
+          record.createdAt
+        ]
+      );
+    } else {
+      this.saveJson();
+    }
+  }
+
+  async deletePersistedChannel(channelId) {
+    this.channels.delete(channelId);
+    if (this.pool) {
+      await this.pool.query('DELETE FROM openspeak_channels WHERE id = $1', [channelId]);
+    } else {
+      this.saveJson();
+    }
+  }
+
+  listChannels() {
+    return Array.from(this.channels.values()).sort((a, b) => {
+      if (a.order !== b.order) return a.order - b.order;
+      return a.createdAt - b.createdAt;
+    });
   }
 
   async resetPassword(username, newPassword) {
@@ -461,6 +634,7 @@ export class UserStore {
     return {
       username: account.username,
       role: account.role,
+      permissions: resolvePermissions(account.role, account.permissions),
       createdAt: account.createdAt
     };
   }

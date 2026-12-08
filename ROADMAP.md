@@ -1,13 +1,25 @@
 # Roadmap — Open Speak
 
 ## Próximas Melhorias (Fila)
-- [ ] **Atalhos globais extras no Desktop:** atalhos globais para Mutar Mic, Deafen e Trocar de Sala dentro de jogos em tela cheia.
+- [ ] **Atalhos globais de Trocar de Sala** dentro de jogos em tela cheia.
 - [ ] **Overlay minimalista in-game:** janelinha transparente opcional no canto da tela mostrando quem está falando.
 - [ ] **Qualidade Opus selecionável por sala** (`24` / `40` / `64 kbps`) + indicador de perda de pacotes (`%`).
 - [ ] **Whisper (Sussurrar entre canais):** falar rapidamente com líderes de outra sala sem trocar de canal.
-- [ ] **Persistência de canais permanentes criados por Admins** no PostgreSQL.
 
 ---
+
+## Concluído (`v1.5.0`)
+- [x] **Salas em estilo árvore com Categorias (pastas de organização não comunicáveis)** + salas permanentes persistidas no PostgreSQL/JSON.
+- [x] **Correção definitiva de mover usuários no App Desktop** (`dragDropEnabled: false` no Tauri WebView2 + menu `"Mover para sala"` no botão direito).
+- [x] **Permissões configuráveis por Moderador** no Painel Admin (mover, mutar no servidor, kickar, banir, remover salas temp., gerenciar categorias/salas fixas).
+- [x] **Envio temporário de Imagens e Vídeos no chat** (botão `📎`, colar `Ctrl+V` ou arrastar arquivo; expira automaticamente após 24h com limite de disco).
+- [x] **Remoção do `Srv: XXX ms` da barra superior** (mostra apenas o ping real da **`Voz: XX ms`** quando em call).
+
+## Concluído (`v1.4.0` – `v1.4.2`)
+- [x] **Vozes Neurais PT-BR (qualidade LivePix)** sem API key e com cache duplo (`/api/tts`), anúncio `"Conectado"` ao entrar na sala e `"[nick] entrou/saiu da sala"` para quem já está na sala.
+- [x] **Efeito sonoro local exclusivo** para mutar/desmutar microfone e ligar/desligar áudio (sem fala).
+- [x] **Atalhos configuráveis (locais e globais em jogos)** para Microfone, Áudio e PTT — incluindo **`Mouse 3`, `Mouse 4` e `Mouse 5`**.
+- [x] **Botão `⬇ Atualizar`** no topo do app desktop + proxy `/api/updates/*` no servidor.
 
 ## Concluído (`v1.3.0`)
 - [x] **Ícone oficial no instalador Windows (NSIS)** em Português + protocolo nativo **`openspeak://`** com página de convite `/join` (abre direto no App Desktop, igual ao TeamSpeak, com fallback para navegador/celular).

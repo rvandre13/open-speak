@@ -1449,6 +1449,242 @@ input:disabled {
   border-radius: 999px;
 }
 
+/* Árvore de Categorias / Pastas */
+.category-group {
+  margin-top: 6px;
+  margin-bottom: 4px;
+}
+
+.category-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+  cursor: pointer;
+  user-select: none;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.category-header:hover {
+  background: rgba(148, 163, 184, 0.08);
+  color: var(--text);
+}
+
+.category-header-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.category-chevron {
+  display: inline-block;
+  width: 12px;
+  text-align: center;
+  font-size: 10px;
+  transition: transform 0.14s ease;
+}
+
+.category-group.collapsed .category-chevron {
+  transform: rotate(-90deg);
+}
+
+.category-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.category-add-btn {
+  opacity: 0.55;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: 15px;
+  line-height: 1;
+  padding: 0 4px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.category-add-btn:hover {
+  opacity: 1;
+  background: rgba(56, 189, 248, 0.18);
+  color: var(--accent);
+}
+
+.category-children {
+  margin-left: 11px;
+  padding-left: 10px;
+  border-left: 1px solid rgba(148, 163, 184, 0.22);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.category-group.collapsed .category-children {
+  display: none;
+}
+
+.category-children > .channel-node {
+  position: relative;
+}
+
+.category-children > .channel-node::before {
+  content: '';
+  position: absolute;
+  left: -10px;
+  top: 15px;
+  width: 9px;
+  height: 1px;
+  background: rgba(148, 163, 184, 0.25);
+}
+
+.category-empty-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+  opacity: 0.7;
+  padding: 4px 6px;
+  font-style: italic;
+}
+
+/* Menu de contexto: lista de salas para mover */
+.ctx-move-list {
+  max-height: 148px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 2px 0;
+}
+
+.ctx-item.ctx-move-item {
+  font-size: 12px;
+  padding: 5px 10px;
+}
+
+/* Permissões de Moderador no Painel Admin */
+.mod-perms-box {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mod-perms-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px 12px;
+}
+
+.mod-perms-grid .checkbox-row {
+  font-size: 12px;
+}
+
+/* Mídia Temporária (24h) no Chat */
+.btn-attach {
+  padding: 0 11px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.media-upload-status {
+  padding: 6px 14px;
+  font-size: 12px;
+  color: var(--accent);
+  background: rgba(56, 189, 248, 0.08);
+  border-top: 1px solid rgba(56, 189, 248, 0.2);
+}
+
+.chat-panel.drop-file-active {
+  outline: 2px dashed var(--accent);
+  outline-offset: -4px;
+}
+
+.chat-attachment {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 420px;
+}
+
+.chat-media-img {
+  max-width: 100%;
+  max-height: 300px;
+  width: auto;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  cursor: zoom-in;
+  object-fit: contain;
+  background: rgba(0, 0, 0, 0.25);
+}
+
+.chat-media-video {
+  max-width: 100%;
+  max-height: 320px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: #000;
+}
+
+.chat-media-meta {
+  font-size: 11px;
+  color: var(--text-muted);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.media-lightbox {
+  position: relative;
+  max-width: 92vw;
+  max-height: 92vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.media-lightbox img {
+  max-width: 90vw;
+  max-height: 82vh;
+  border-radius: 10px;
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.65);
+}
+
+.media-lightbox-close {
+  position: absolute;
+  top: -12px;
+  right: -12px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  width: 32px;
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.media-lightbox-caption {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
 /* Responsivo */
 @media (max-width: 760px) {
   .workspace {
@@ -1462,7 +1698,8 @@ input:disabled {
   }
 
   .grid-2,
-  .checkbox-grid {
+  .checkbox-grid,
+  .mod-perms-grid {
     grid-template-columns: 1fr;
   }
 }

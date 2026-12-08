@@ -1,6 +1,6 @@
 [package]
 name = "open-speak-desktop"
-version = "1.4.2"
+version = "1.5.0"
 description = "Open Speak Desktop — Comunicador de voz superleve para jogos com Push-to-Talk global, System Tray, instância única, protocolo openspeak:// e auto-updater"
 edition = "2021"
 

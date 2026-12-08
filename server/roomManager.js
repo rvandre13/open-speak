@@ -52,6 +52,8 @@ export class RoomManager {
         name: sanitizeText(ch.name, MAX_CHANNEL_NAME_LENGTH, `Canal ${idx + 1}`),
         description: sanitizeText(ch.description, MAX_CHANNEL_DESC_LENGTH, ''),
         permanent: ch.permanent !== false,
+        isCategory: Boolean(ch.isCategory),
+        parentId: ch.parentId ? String(ch.parentId) : null,
         passwordHash: ch.password ? hashPassword(String(ch.password)) : null,
         order: idx,
         createdAt: Date.now(),
@@ -61,17 +63,66 @@ export class RoomManager {
       });
     });
 
-    this.defaultChannelId = this.channels.keys().next().value;
+    this.defaultChannelId =
+      Array.from(this.channels.values()).find((c) => !c.isCategory)?.id ||
+      this.channels.keys().next().value;
   }
 
-  addUser(id, rawNickname, { ip = 'unknown', role = 'user', username = null, channelId = null, password = '' } = {}) {
+  loadPersistedChannels(records = []) {
+    if (!Array.isArray(records) || records.length === 0) return;
+
+    // Primeiro carrega categorias, depois salas para garantir parentId válido
+    const categories = records.filter((r) => r && r.isCategory);
+    const rooms = records.filter((r) => r && !r.isCategory);
+
+    for (const rec of [...categories, ...rooms]) {
+      const id = sanitizeText(rec.id, 48, '');
+      const name = sanitizeText(rec.name, MAX_CHANNEL_NAME_LENGTH, '');
+      if (!id || !name) continue;
+      const parentId =
+        !rec.isCategory && rec.parentId && this.channels.get(rec.parentId)?.isCategory
+          ? rec.parentId
+          : null;
+
+      const existing = this.channels.get(id);
+      if (existing) {
+        existing.name = name;
+        existing.description = sanitizeText(rec.description, MAX_CHANNEL_DESC_LENGTH, existing.description);
+        existing.isCategory = Boolean(rec.isCategory);
+        existing.parentId = parentId;
+        existing.order = Number.isFinite(Number(rec.order)) ? Number(rec.order) : existing.order;
+        if (rec.passwordHash !== undefined) existing.passwordHash = rec.passwordHash || null;
+      } else {
+        this.channels.set(id, {
+          id,
+          name,
+          description: sanitizeText(rec.description, MAX_CHANNEL_DESC_LENGTH, ''),
+          permanent: true,
+          isCategory: Boolean(rec.isCategory),
+          parentId,
+          passwordHash: rec.passwordHash || null,
+          order: Number.isFinite(Number(rec.order)) ? Number(rec.order) : 100 + this.channels.size,
+          createdAt: Number(rec.createdAt) || Date.now(),
+          createdBy: 'admin',
+          users: new Set(),
+          messages: []
+        });
+      }
+    }
+  }
+
+  addUser(
+    id,
+    rawNickname,
+    { ip = 'unknown', role = 'user', permissions = null, username = null, channelId = null, password = '' } = {}
+  ) {
     const nickname = sanitizeText(rawNickname, MAX_NICKNAME_LENGTH, `Jogador-${id.slice(0, 4)}`);
     let targetChannelId = this.defaultChannelId;
     let passwordRequiredChannel = null;
 
     if (channelId && this.channels.has(channelId)) {
       const requested = this.channels.get(channelId);
-      if (requested.users.size < this.maxUsersPerChannel) {
+      if (!requested.isCategory && requested.users.size < this.maxUsersPerChannel) {
         if (!requested.passwordHash || verifyPassword(password, requested.passwordHash)) {
           targetChannelId = channelId;
         } else {
@@ -87,6 +138,7 @@ export class RoomManager {
       nickname,
       ip,
       role: validRole,
+      permissions: permissions || null,
       channelId: targetChannelId,
       muted: false,
       serverMuted: false,
@@ -105,7 +157,7 @@ export class RoomManager {
       user: this.serializeUser(user),
       channelId: user.channelId,
       peers: this.getChannelPeers(user.channelId, id),
-      messages: channel ? [...channel.messages] : [],
+      messages: this.getChannelMessages(channel),
       passwordRequiredChannel
     };
   }
@@ -163,10 +215,54 @@ export class RoomManager {
     };
   }
 
-  createChannel({ name, description = '', password = '', createdBy = null }) {
+  createCategory({ name, description = '', createdBy = null }) {
+    const cleanName = sanitizeText(name, MAX_CHANNEL_NAME_LENGTH, '');
+    if (!cleanName) {
+      return { ok: false, code: 'INVALID_CHANNEL_NAME', error: 'Informe um nome válido para a categoria.' };
+    }
+    const cleanDesc = sanitizeText(description, MAX_CHANNEL_DESC_LENGTH, '');
+    const slug =
+      cleanName
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 18) || 'cat';
+
+    const id = `cat-${slug}-${crypto.randomBytes(3).toString('hex')}`;
+    const channel = {
+      id,
+      name: cleanName,
+      description: cleanDesc,
+      permanent: true,
+      isCategory: true,
+      parentId: null,
+      passwordHash: null,
+      order: 100 + this.channels.size,
+      createdAt: Date.now(),
+      createdBy,
+      users: new Set(),
+      messages: []
+    };
+
+    this.channels.set(id, channel);
+    return { ok: true, rawChannel: channel, channel: this.serializeChannel(channel) };
+  }
+
+  createChannel({ name, description = '', password = '', createdBy = null, permanent = false, parentId = null }) {
     const cleanName = sanitizeText(name, MAX_CHANNEL_NAME_LENGTH, '');
     if (!cleanName) {
       return { ok: false, code: 'INVALID_CHANNEL_NAME', error: 'Informe um nome válido para a sala.' };
+    }
+
+    let validParentId = null;
+    if (parentId) {
+      const parent = this.channels.get(parentId);
+      if (!parent || !parent.isCategory) {
+        return { ok: false, code: 'INVALID_CATEGORY', error: 'Categoria selecionada não existe.' };
+      }
+      validParentId = parent.id;
     }
 
     const cleanDesc = sanitizeText(description, MAX_CHANNEL_DESC_LENGTH, '');
@@ -181,13 +277,16 @@ export class RoomManager {
       .slice(0, 18) || 'sala';
 
     const id = `${slug}-${crypto.randomBytes(3).toString('hex')}`;
+    const isPermanent = Boolean(permanent);
     const channel = {
       id,
       name: cleanName,
       description: cleanDesc,
-      permanent: false,
+      permanent: isPermanent,
+      isCategory: false,
+      parentId: validParentId,
       passwordHash: cleanPassword ? hashPassword(cleanPassword) : null,
-      order: 1000 + this.channels.size,
+      order: isPermanent ? 200 + this.channels.size : 1000 + this.channels.size,
       createdAt: Date.now(),
       createdBy,
       users: new Set(),
@@ -195,7 +294,43 @@ export class RoomManager {
     };
 
     this.channels.set(id, channel);
-    return { ok: true, channel: this.serializeChannel(channel) };
+    return { ok: true, rawChannel: channel, channel: this.serializeChannel(channel) };
+  }
+
+  renameChannel(channelId, { name, description } = {}) {
+    const channel = this.channels.get(channelId);
+    if (!channel) {
+      return { ok: false, code: 'CHANNEL_NOT_FOUND', error: 'Canal não encontrado.' };
+    }
+    const cleanName = sanitizeText(name, MAX_CHANNEL_NAME_LENGTH, '');
+    if (!cleanName) {
+      return { ok: false, code: 'INVALID_CHANNEL_NAME', error: 'Informe um nome válido.' };
+    }
+    channel.name = cleanName;
+    if (typeof description === 'string') {
+      channel.description = sanitizeText(description, MAX_CHANNEL_DESC_LENGTH, '');
+    }
+    return { ok: true, rawChannel: channel, channel: this.serializeChannel(channel) };
+  }
+
+  moveChannelToCategory(channelId, parentId = null) {
+    const channel = this.channels.get(channelId);
+    if (!channel) {
+      return { ok: false, code: 'CHANNEL_NOT_FOUND', error: 'Canal não encontrado.' };
+    }
+    if (channel.isCategory) {
+      return { ok: false, code: 'IS_CATEGORY', error: 'Categorias ficam sempre na raiz da árvore.' };
+    }
+    if (parentId) {
+      const parent = this.channels.get(parentId);
+      if (!parent || !parent.isCategory) {
+        return { ok: false, code: 'INVALID_CATEGORY', error: 'Categoria inválida.' };
+      }
+      channel.parentId = parent.id;
+    } else {
+      channel.parentId = null;
+    }
+    return { ok: true, rawChannel: channel, channel: this.serializeChannel(channel) };
   }
 
   joinChannel(userId, targetChannelId, password = '', { bypassPassword = false } = {}) {
@@ -209,6 +344,14 @@ export class RoomManager {
       return { ok: false, code: 'CHANNEL_NOT_FOUND', error: 'Canal não encontrado.' };
     }
 
+    if (targetChannel.isCategory) {
+      return {
+        ok: false,
+        code: 'IS_CATEGORY',
+        error: 'Esta é uma categoria de organização, não uma sala de voz.'
+      };
+    }
+
     if (user.channelId === targetChannelId) {
       return {
         ok: true,
@@ -216,7 +359,7 @@ export class RoomManager {
         previousChannelId: targetChannelId,
         channelId: targetChannelId,
         peers: this.getChannelPeers(targetChannelId, userId),
-        messages: [...targetChannel.messages],
+        messages: this.getChannelMessages(targetChannel),
         removedChannelId: null
       };
     }
@@ -251,7 +394,7 @@ export class RoomManager {
       previousChannelId,
       channelId: targetChannelId,
       peers: this.getChannelPeers(targetChannelId, userId),
-      messages: [...targetChannel.messages],
+      messages: this.getChannelMessages(targetChannel),
       removedChannelId
     };
   }
@@ -275,10 +418,20 @@ export class RoomManager {
     return this.serializeUser(user);
   }
 
-  setUserRole(userId, role) {
+  setUserRole(userId, role, permissions = null) {
     const user = this.users.get(userId);
     if (!user) return null;
     user.role = role === 'admin' || role === 'mod' ? role : 'user';
+    if (permissions !== null) {
+      user.permissions = permissions;
+    }
+    return this.serializeUser(user);
+  }
+
+  setUserPermissions(userId, permissions) {
+    const user = this.users.get(userId);
+    if (!user) return null;
+    user.permissions = permissions;
     return this.serializeUser(user);
   }
 
@@ -322,10 +475,23 @@ export class RoomManager {
       }
     }
 
+    const detachedChildren = [];
+    if (channel.isCategory) {
+      for (const ch of this.channels.values()) {
+        if (ch.parentId === channelId) {
+          ch.parentId = null;
+          detachedChildren.push(ch);
+        }
+      }
+    }
+
     this.channels.delete(channelId);
     return {
       ok: true,
       deletedChannelName: channel.name,
+      wasPermanent: Boolean(channel.permanent),
+      wasCategory: Boolean(channel.isCategory),
+      detachedChildren,
       fallbackChannelId: this.defaultChannelId,
       fallbackChannelName: fallbackChannel?.name || this.defaultChannelId,
       movedUserIds
@@ -341,12 +507,47 @@ export class RoomManager {
     return this.serializeUser(user);
   }
 
-  addMessage(userId, rawText) {
+  getChannelMessages(channel) {
+    if (!channel) return [];
+    const now = Date.now();
+    channel.messages = channel.messages.filter((m) => {
+      if (m.attachment && m.attachment.expiresAt && now >= m.attachment.expiresAt) {
+        return Boolean(m.text);
+      }
+      return true;
+    });
+    return channel.messages.map((m) => {
+      if (m.attachment && m.attachment.expiresAt && now >= m.attachment.expiresAt) {
+        return { ...m, attachment: null };
+      }
+      return m;
+    });
+  }
+
+  pruneExpiredMedia(mediaId = null) {
+    const now = Date.now();
+    for (const ch of this.channels.values()) {
+      ch.messages = ch.messages
+        .map((m) => {
+          if (!m.attachment) return m;
+          const expired =
+            (mediaId && m.attachment.id === mediaId) ||
+            (m.attachment.expiresAt && now >= m.attachment.expiresAt);
+          if (expired) {
+            return m.text ? { ...m, attachment: null } : null;
+          }
+          return m;
+        })
+        .filter(Boolean);
+    }
+  }
+
+  addMessage(userId, rawText, attachment = null) {
     const user = this.users.get(userId);
     if (!user) return { ok: false, code: 'USER_NOT_FOUND', error: 'Usuário não conectado.' };
 
     const text = sanitizeText(rawText, MAX_CHAT_LENGTH, '');
-    if (!text) return { ok: false, code: 'EMPTY_MESSAGE', error: 'Mensagem vazia.' };
+    if (!text && !attachment) return { ok: false, code: 'EMPTY_MESSAGE', error: 'Mensagem vazia.' };
 
     const channel = this.channels.get(user.channelId);
     if (!channel) return { ok: false, code: 'CHANNEL_NOT_FOUND', error: 'Canal não encontrado.' };
@@ -357,6 +558,7 @@ export class RoomManager {
       userId: user.id,
       nickname: user.nickname,
       text,
+      attachment: attachment || null,
       timestamp: Date.now()
     };
 
@@ -395,6 +597,7 @@ export class RoomManager {
       username: user.username || user.nickname,
       nickname: user.nickname,
       role: user.role,
+      permissions: user.permissions || null,
       channelId: user.channelId,
       muted: user.muted,
       serverMuted: user.serverMuted,
@@ -414,6 +617,9 @@ export class RoomManager {
       name: channel.name,
       description: channel.description,
       permanent: channel.permanent,
+      isCategory: Boolean(channel.isCategory),
+      parentId: channel.parentId || null,
+      order: channel.order,
       hasPassword: Boolean(channel.passwordHash),
       userCount: users.length,
       maxUsers: this.maxUsersPerChannel,

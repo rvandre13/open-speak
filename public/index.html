@@ -24,7 +24,6 @@
           <span id="connection-text">Offline</span>
         </span>
         <span id="voice-ping-badge" class="mono-badge voice-ping-badge hidden" title="Latência real da voz P2P (WebRTC) com quem está na sala">Voz: -- ms</span>
-        <span id="ping-badge" class="mono-badge" title="Ping do servidor de sinalização (chat e troca de salas — a voz vai direta P2P)">Srv: -- ms</span>
         <span id="online-count" class="mono-badge" title="Jogadores online">0 online</span>
         <button id="btn-reset-audio" class="btn-ghost btn-sm" title="Reconectar áudio e microfone sem sair da sala">↻ Áudio</button>
         <button id="btn-top-update" class="btn-ghost btn-sm hidden" title="Verificar e instalar atualizações do Open Speak">⬇ Atualizar</button>
@@ -48,7 +47,10 @@
       <aside class="sidebar">
         <div class="sidebar-header">
           <span class="section-label">Canais</span>
-          <button id="btn-new-channel" class="btn-sm btn-secondary" title="Criar sala temporária">+ Nova Sala</button>
+          <div class="row-gap">
+            <button id="btn-new-category" class="btn-sm btn-ghost hidden" title="Criar categoria de organização (somente Admin)">+ Categoria</button>
+            <button id="btn-new-channel" class="btn-sm btn-secondary" title="Criar sala">+ Nova Sala</button>
+          </div>
         </div>
 
         <div id="channel-tree" class="channel-tree" role="tree" aria-label="Árvore de canais"></div>
@@ -144,13 +146,32 @@
 
         <div id="chat-messages" class="chat-messages" aria-live="polite"></div>
 
+        <div id="media-upload-status" class="media-upload-status hidden">Enviando arquivo temporário (24h)...</div>
+
         <form id="chat-form" class="chat-input-bar">
+          <input
+            id="input-media-file"
+            type="file"
+            accept="image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm"
+            class="hidden"
+          />
+          <button
+            type="button"
+            id="btn-attach-media"
+            class="btn-secondary btn-attach"
+            title="Enviar imagem (até 8 MB) ou vídeo (até 25 MB) — expira em 24h"
+            disabled
+          >
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+            </svg>
+          </button>
           <input
             id="chat-input"
             type="text"
             maxlength="500"
             autocomplete="off"
-            placeholder="Enviar mensagem na sala atual..."
+            placeholder="Enviar mensagem na sala atual (ou cole Ctrl+V uma imagem)..."
             disabled
           />
           <button type="submit" class="btn-primary" id="btn-chat-send" disabled>Enviar</button>
@@ -250,13 +271,19 @@
   <div id="modal-new-channel" class="modal-backdrop hidden">
     <div class="modal-card">
       <div class="modal-header">
-        <h3>Criar Sala Temporária</h3>
+        <h3 id="new-channel-modal-title">Criar Sala</h3>
         <button class="btn-close" data-close-modal="modal-new-channel" aria-label="Fechar">&times;</button>
       </div>
       <form id="form-new-channel" class="form-stack">
         <label class="field">
           <span>Nome da sala</span>
-          <input id="input-channel-name" type="text" maxlength="32" required placeholder="Ex: CS2 Ranked" />
+          <input id="input-channel-name" type="text" maxlength="32" required placeholder="Ex: Sala CS - 1" />
+        </label>
+        <label id="channel-category-field" class="field hidden">
+          <span>Categoria (pasta na árvore)</span>
+          <select id="select-channel-category">
+            <option value="">Sem categoria (raiz)</option>
+          </select>
         </label>
         <label class="field">
           <span>Descrição (opcional)</span>
@@ -266,12 +293,50 @@
           <span>Senha (opcional)</span>
           <input id="input-channel-pass" type="password" maxlength="32" placeholder="Deixe vazio para sala aberta" />
         </label>
-        <p class="hint-text">Salas temporárias são removidas automaticamente quando ficam vazias.</p>
+        <label id="channel-permanent-field" class="checkbox-row hidden">
+          <input id="check-channel-permanent" type="checkbox" checked />
+          <span>Sala permanente (fica salva no servidor mesmo vazia)</span>
+        </label>
+        <p id="new-channel-hint" class="hint-text">Salas temporárias são removidas automaticamente quando ficam vazias.</p>
         <div class="modal-actions">
           <button type="button" class="btn-secondary" data-close-modal="modal-new-channel">Cancelar</button>
-          <button type="submit" class="btn-primary">Criar e Entrar</button>
+          <button type="submit" class="btn-primary">Criar Sala</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- Modal: Nova Categoria (Admin) -->
+  <div id="modal-new-category" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Criar Categoria (Árvore)</h3>
+        <button class="btn-close" data-close-modal="modal-new-category" aria-label="Fechar">&times;</button>
+      </div>
+      <form id="form-new-category" class="form-stack">
+        <label class="field">
+          <span>Nome da categoria</span>
+          <input id="input-category-name" type="text" maxlength="32" required placeholder="Ex: Counter-Strike" />
+        </label>
+        <label class="field">
+          <span>Descrição (opcional)</span>
+          <input id="input-category-desc" type="text" maxlength="80" placeholder="Ex: Salas competitivas de CS2" />
+        </label>
+        <p class="hint-text">Categorias servem apenas para organizar as salas em árvore (não são salas de voz).</p>
+        <div class="modal-actions">
+          <button type="button" class="btn-secondary" data-close-modal="modal-new-category">Cancelar</button>
+          <button type="submit" class="btn-primary">Criar Categoria</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal: Visualizador de Imagem (Lightbox) -->
+  <div id="modal-media-viewer" class="modal-backdrop hidden">
+    <div class="media-lightbox">
+      <button class="btn-close media-lightbox-close" data-close-modal="modal-media-viewer" aria-label="Fechar">&times;</button>
+      <img id="media-viewer-img" src="" alt="Imagem do chat" />
+      <div id="media-viewer-caption" class="media-lightbox-caption"></div>
     </div>
   </div>
 
@@ -509,7 +574,7 @@
           </div>
           <div class="row-between">
             <span class="muted-text">Versão</span>
-            <span class="mono-badge">v1.4.2</span>
+            <span class="mono-badge">v1.5.0</span>
           </div>
         </div>
 
@@ -589,6 +654,6 @@
   <!-- Toast de Notificação -->
   <div id="toast" class="toast hidden" role="status"></div>
 
-  <script type="module" src="/js/app.js?v=14"></script>
+  <script type="module" src="/js/app.js?v=15"></script>
 </body>
 </html>

@@ -349,3 +349,146 @@ test('Open Speak: hierarquia estrita Admin > Moderador > Usuário e banimento po
   const newLoginOk = await loginUser(url, { username: 'AmigoBanco', password: 'newpass99' });
   assert.equal(newLoginOk.status, 200);
 });
+
+test('Open Speak: categorias em árvore, permissões granulares de moderador e mídia temporária', async (t) => {
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const fs = await import('node:fs');
+  const tmpMediaDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openspeak-media-'));
+
+  const app = createOpenSpeakServer({
+    port: 0,
+    host: '127.0.0.1',
+    adminToken: 'admin-tree-token',
+    usersFilePath: null,
+    mediaDirPath: tmpMediaDir,
+    mediaTtlMs: 300 // TTL curto só no teste para validar expiração
+  });
+  const { port, url } = await app.start();
+  const wsUrl = `ws://127.0.0.1:${port}/ws`;
+
+  t.after(async () => {
+    await app.close();
+    fs.rmSync(tmpMediaDir, { recursive: true, force: true });
+  });
+
+  const adminReg = await registerUser(url, { username: 'AdminTree', password: '1234', adminToken: 'admin-tree-token' });
+  const modReg = await registerUser(url, { username: 'ModPerms', password: '1234' });
+  const userReg = await registerUser(url, { username: 'Player1', password: '1234' });
+
+  const admin = await createClient(wsUrl);
+  const mod = await createClient(wsUrl);
+  const player = await createClient(wsUrl);
+  t.after(async () => {
+    await admin.close();
+    await mod.close();
+    await player.close();
+  });
+
+  admin.send({ type: 'hello', token: adminReg.token });
+  await admin.waitFor((m) => m.type === 'welcome');
+
+  mod.send({ type: 'hello', token: modReg.token });
+  await mod.waitFor((m) => m.type === 'welcome');
+
+  player.send({ type: 'hello', token: userReg.token });
+  const playerWelcome = await player.waitFor((m) => m.type === 'welcome');
+
+  // 1. Admin cria categoria "Counter-Strike" (não comunicável) e sala permanente dentro dela
+  admin.send({ type: 'admin-action', action: 'create-category', name: 'Counter-Strike' });
+  const stateWithCat = await admin.waitFor(
+    (m) => m.type === 'state' && m.state.channels.some((c) => c.name === 'Counter-Strike' && c.isCategory)
+  );
+  const csCat = stateWithCat.state.channels.find((c) => c.name === 'Counter-Strike');
+  assert.equal(csCat.isCategory, true);
+
+  // Entrar na categoria deve retornar IS_CATEGORY
+  player.send({ type: 'join-channel', channelId: csCat.id });
+  const catJoinErr = await player.waitFor((m) => m.type === 'error' && m.code === 'IS_CATEGORY');
+  assert.equal(catJoinErr.code, 'IS_CATEGORY');
+
+  // Admin cria sala permanente "Sala CS - 1" dentro da categoria Counter-Strike
+  admin.send({
+    type: 'create-channel',
+    name: 'Sala CS - 1',
+    parentId: csCat.id,
+    permanent: true,
+    autoJoin: false
+  });
+  const stateWithCsRoom = await admin.waitFor(
+    (m) => m.type === 'state' && m.state.channels.some((c) => c.name === 'Sala CS - 1' && c.parentId === csCat.id)
+  );
+  const csRoom = stateWithCsRoom.state.channels.find((c) => c.name === 'Sala CS - 1');
+  assert.equal(csRoom.permanent, true);
+  assert.equal(csRoom.parentId, csCat.id);
+
+  // Admin move Player1 para "Sala CS - 1"
+  admin.send({
+    type: 'admin-action',
+    action: 'move',
+    targetUserId: playerWelcome.userId,
+    targetChannelId: csRoom.id
+  });
+  const movedPlayer = await player.waitFor((m) => m.type === 'channel-joined' && m.channelId === csRoom.id);
+  assert.equal(movedPlayer.movedBy, 'AdminTree');
+
+  // 2. Admin promove ModPerms a moderador e remove a permissão moveUsers
+  admin.send({ type: 'admin-action', action: 'set-role', username: 'ModPerms', value: 'mod' });
+  await mod.waitFor((m) => m.type === 'admin-auth' && m.role === 'mod');
+
+  admin.send({
+    type: 'admin-action',
+    action: 'set-permissions',
+    username: 'ModPerms',
+    permissions: { moveUsers: false, serverMute: true, kickUsers: false, banUsers: false, deleteTempChannels: false, manageChannels: false }
+  });
+  const updatedModAuth = await mod.waitFor((m) => m.type === 'admin-auth' && m.permissionsUpdated === true);
+  assert.equal(updatedModAuth.permissions.moveUsers, false);
+  assert.equal(updatedModAuth.permissions.serverMute, true);
+
+  // Mod sem moveUsers não pode mover Player1
+  mod.send({
+    type: 'admin-action',
+    action: 'move',
+    targetUserId: playerWelcome.userId,
+    targetChannelId: 'lobby'
+  });
+  const modMoveDenied = await mod.waitFor((m) => m.type === 'error' && m.code === 'FORBIDDEN');
+  assert.equal(modMoveDenied.code, 'FORBIDDEN');
+
+  // 3. Upload de imagem temporária + Range request + chat com anexo + expiração automática
+  const fakePng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4, 5, 6, 7, 8]);
+  const uploadRes = await fetch(`${url}/api/media/upload`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${userReg.token}`,
+      'Content-Type': 'image/png',
+      'X-Filename': encodeURIComponent('print-cs.png')
+    },
+    body: fakePng
+  });
+  assert.equal(uploadRes.status, 200);
+  const uploadJson = await uploadRes.json();
+  assert.equal(uploadJson.ok, true);
+  assert.equal(uploadJson.media.kind, 'image');
+
+  const getMediaRes = await fetch(`${url}${uploadJson.media.url}`);
+  assert.equal(getMediaRes.status, 200);
+  const gotBuf = Buffer.from(await getMediaRes.arrayBuffer());
+  assert.deepEqual(gotBuf, fakePng);
+
+  const rangeRes = await fetch(`${url}${uploadJson.media.url}`, { headers: { Range: 'bytes=0-3' } });
+  assert.equal(rangeRes.status, 206);
+  const partialBuf = Buffer.from(await rangeRes.arrayBuffer());
+  assert.equal(partialBuf.length, 4);
+
+  // Enviar no chat da sala
+  player.send({ type: 'chat', text: 'Olha o clutch', attachmentId: uploadJson.media.id });
+  const chatMsg = await player.waitFor((m) => m.type === 'chat' && m.message?.attachment?.id === uploadJson.media.id);
+  assert.equal(chatMsg.message.attachment.filename, 'print-cs.png');
+
+  // Aguarda expirar TTL (300ms no teste) e verifica 410 Gone
+  await new Promise((r) => setTimeout(r, 380));
+  const expiredRes = await fetch(`${url}${uploadJson.media.url}`);
+  assert.equal(expiredRes.status, 410);
+});
