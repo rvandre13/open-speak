@@ -1,17 +1,21 @@
 # Roadmap — Open Speak
 
-## 1. Melhorias para Jogatina em Grupo (Concluídas)
-- [x] **Servidor TURN gratuito (fallback CGNAT):** pré-configurado em `config.json` + suporte às env vars `TURN_URLS`, `TURN_USERNAME`, `TURN_CREDENTIAL`.
-- [x] **Reconexão automática WebRTC (ICE Restart):** recupera conexões P2P automaticamente se a internet oscilar.
-- [x] **Link de convite direto para sala específica:** `?canal=<id>` na URL e botão "Copiar link" / menu botão direito na sala.
-- [x] **Volume Geral (Master Volume 0%–200%):** slider direto na barra de voz inferior.
-- [x] **Banimento e desbanimento por IP:** disponível para Admin via menu botão direito e painel de banimentos.
-- [x] **Interação estilo TeamSpeak:** arrastar-e-soltar usuários entre canais + menu de contexto com botão direito para volume, mute local e moderação.
-- [x] **Estabilidade em segundo plano & celular:** Web Worker keepalive, Web Locks, watchdog do `AudioContext` e recuperação automática ao voltar do WhatsApp.
+## Próximas Melhorias (Fila)
+- [ ] **Sistema de atualização automática (`tauri-plugin-updater`):** ao iniciar o Open Speak Desktop, verifica automaticamente a última versão no GitHub Releases (`latest.json`), baixa, instala e reinicia o app sozinho sem precisar baixar o instalador novamente.
+- [ ] **Atalhos globais extras no Desktop:** atalhos globais para Mutar Mic, Deafen e Trocar de Sala dentro de jogos em tela cheia.
+- [ ] **Overlay minimalista in-game:** janelinha transparente opcional no canto da tela mostrando quem está falando.
+- [ ] **Qualidade Opus selecionável por sala** (`24` / `40` / `64 kbps`) + indicador de perda de pacotes (`%`).
+- [ ] **Whisper (Sussurrar entre canais):** falar rapidamente com líderes de outra sala sem trocar de canal.
+- [ ] **Persistência de salas permanentes e banimentos** (JSON/SQLite) no servidor.
 
-## 2. App Desktop Nativo (`Open Speak.exe` — Tauri v2) (Pronto para Build)
-- [x] **Ícones oficiais** (`32x32.png`, `128x128.png`, `256x256`, `icon.ico`, `favicon.svg`).
-- [x] **Seletor de servidor + Favoritos** estilo TeamSpeak na tela de conexão.
-- [x] **Push-to-Talk global** ativo mesmo em jogos em tela cheia (`src-tauri/src/main.rs`).
-- [x] **System Tray (bandeja do Windows)** com menu rápido (Abrir, Mutar Mic, Silenciar Áudio, Sair) e minimização sem encerrar a call.
-- [x] **Workflow GitHub Actions** (`.github/workflows/build-desktop.yml`) para compilar o `.exe` e instalador `.msi` gratuitamente na nuvem.
+---
+
+## Concluído (`v1.1.0`)
+- [x] **Logo e ícones oficiais** no app Web, Desktop, bandeja do Windows e instalador.
+- [x] **Instalador direto no GitHub Releases** (`Open-Speak-Installer.exe` e `.msi`, sem `.zip`).
+- [x] **Bloqueio de instância única** no Desktop (clicar no executável novamente foca a janela já aberta).
+- [x] **Sistema de cadastro, login e hierarquia estrita (`Admin > Moderador > Usuário`):** controle de contas e cargos pelo Admin; apenas Admin e Moderador podem mover usuários; Moderador nunca tem poder sobre Admin.
+- [x] **Voz em tempo real (WebRTC + Opus)** com indicador de **ping real de voz P2P**, **TURN fallback** e **ICE Restart automático**.
+- [x] **Supressão de ruído, teclado e batidas com IA (RNNoise WASM + High-Pass 105 Hz + Gate Neural)**.
+- [x] **Interação estilo TeamSpeak:** arrastar-e-soltar usuários entre canais, menu com botão direito, Volume Geral (`0%–200%`), link direto por sala (`?canal=...`), Push-to-Talk global e System Tray.
+- [x] **Estabilidade em segundo plano & celular:** Web Worker keepalive, Web Locks, watchdog do `AudioContext` e recuperação automática ao voltar do WhatsApp.
