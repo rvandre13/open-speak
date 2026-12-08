@@ -1,8 +1,8 @@
-import { AudioEngine } from './audio.js?v=11';
-import { RtcManager } from './rtc.js?v=11';
+import { AudioEngine } from './audio.js?v=12';
+import { RtcManager } from './rtc.js?v=12';
 
 const PREFS_KEY = 'openspeak_prefs_v1';
-const AUDIO_MIGRATION_VERSION = 2;
+const AUDIO_MIGRATION_VERSION = 3;
 const IS_TAURI = Boolean(
   window.__TAURI__?.core ||
     window.location.hostname === 'tauri.localhost' ||
@@ -31,8 +31,8 @@ const DEFAULT_PREFS = {
   notificationMode: 'voice',
   voiceStyle: 'zoeira',
   announceNicknames: true,
-  ttsVoiceURI: '',
-  ttsVolume: 70,
+  ttsVoiceURI: 'neural:pt-BR-FranciscaNeural',
+  ttsVolume: 75,
   masterVolume: 100,
   volumesByNick: {},
   lastNonZeroVolByNick: {}
@@ -52,10 +52,15 @@ function loadPrefs() {
       volumesByNick: { ...(parsed.volumesByNick || {}) },
       lastNonZeroVolByNick: { ...(parsed.lastNonZeroVolByNick || {}) }
     };
-    // Migração única: desliga cancelamento de eco antigo que causava microcortes em headsets
+    // Migrações de áudio: desliga AEC antigo e ativa Voz Neural PT-BR por padrão
     if ((parsed.audioMigrationVersion || 0) < AUDIO_MIGRATION_VERSION) {
-      merged.echoCancellation = false;
-      merged.aiSensitivity = 54;
+      if ((parsed.audioMigrationVersion || 0) < 2) {
+        merged.echoCancellation = false;
+        merged.aiSensitivity = 54;
+      }
+      if (!parsed.ttsVoiceURI) {
+        merged.ttsVoiceURI = 'neural:pt-BR-FranciscaNeural';
+      }
       merged.audioMigrationVersion = AUDIO_MIGRATION_VERSION;
       try {
         localStorage.setItem(PREFS_KEY, JSON.stringify(merged));
@@ -125,6 +130,7 @@ const el = {
   pingBadge: document.getElementById('ping-badge'),
   onlineCount: document.getElementById('online-count'),
   btnResetAudio: document.getElementById('btn-reset-audio'),
+  btnTopUpdate: document.getElementById('btn-top-update'),
   btnAdmin: document.getElementById('btn-admin'),
   btnAccount: document.getElementById('btn-account'),
   accountAvatar: document.getElementById('account-avatar'),
@@ -453,23 +459,44 @@ function applyPrefsToAudioAndUi() {
   syncTauriGlobalPtt();
 }
 
+const NEURAL_VOICE_OPTIONS = [
+  { id: 'pt-BR-FranciscaNeural', label: 'Francisca (Feminina Neural — LivePix)' },
+  { id: 'pt-BR-AntonioNeural', label: 'Antonio (Masculina Neural — LivePix)' },
+  { id: 'pt-BR-ThalitaMultilingualNeural', label: 'Thalita (Feminina Expressiva)' },
+  { id: 'pt-BR-FabioNeural', label: 'Fábio (Masculina Grave)' },
+  { id: 'pt-BR-BrendaNeural', label: 'Brenda (Feminina Jovem)' },
+  { id: 'pt-BR-DonatoNeural', label: 'Donato (Masculina Animada)' },
+  { id: 'pt-BR-LeticiaNeural', label: 'Letícia (Feminina Suave)' }
+];
+
 function populateTtsVoices() {
   if (!el.selectTtsVoice) return;
-  const voices = audio.getAvailableTtsVoices();
+  const localVoices = audio.getAvailableTtsVoices();
   el.selectTtsVoice.replaceChildren();
 
-  const autoOpt = document.createElement('option');
-  autoOpt.value = '';
-  autoOpt.textContent = 'Automática (Português BR)';
-  el.selectTtsVoice.appendChild(autoOpt);
-
-  for (const v of voices) {
+  const neuralGroup = document.createElement('optgroup');
+  neuralGroup.label = '✨ Vozes Neurais (Qualidade LivePix)';
+  for (const nv of NEURAL_VOICE_OPTIONS) {
     const opt = document.createElement('option');
-    opt.value = v.voiceURI;
-    opt.textContent = `${v.name} (${v.lang})`;
-    el.selectTtsVoice.appendChild(opt);
+    opt.value = `neural:${nv.id}`;
+    opt.textContent = nv.label;
+    neuralGroup.appendChild(opt);
   }
-  el.selectTtsVoice.value = prefs.ttsVoiceURI || '';
+  el.selectTtsVoice.appendChild(neuralGroup);
+
+  if (localVoices.length > 0) {
+    const localGroup = document.createElement('optgroup');
+    localGroup.label = 'Vozes Locais do Windows (Offline)';
+    for (const v of localVoices) {
+      const opt = document.createElement('option');
+      opt.value = v.voiceURI;
+      opt.textContent = `${v.name} (${v.lang})`;
+      localGroup.appendChild(opt);
+    }
+    el.selectTtsVoice.appendChild(localGroup);
+  }
+
+  el.selectTtsVoice.value = prefs.ttsVoiceURI || 'neural:pt-BR-FranciscaNeural';
 }
 
 if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
@@ -2169,6 +2196,7 @@ async function enterWithSession(origin, token, username, role) {
   savePrefs(prefs);
 
   state.serverOrigin = origin;
+  audio.setNotificationConfig({ serverOrigin: origin });
   state.authToken = token;
   state.username = username;
   state.role = role || 'user';
@@ -2329,14 +2357,40 @@ el.formChangePassword.addEventListener('submit', (e) => {
   });
 });
 
-el.btnCheckUpdates.addEventListener('click', () => {
+async function triggerUpdateCheck(silent = false) {
   const tauriCore = window.__TAURI__?.core;
-  if (!tauriCore?.invoke) return;
-  showToast('Verificando atualizações...');
-  tauriCore.invoke('check_for_updates').catch((err) => {
-    showToast(String(err || 'Erro ao verificar atualizações.'), true);
-  });
-});
+  if (!tauriCore?.invoke) {
+    if (!silent) showToast('A atualização automática está disponível no app Desktop (Windows).');
+    return;
+  }
+  if (!silent) {
+    showToast('Verificando atualizações...');
+    if (el.btnTopUpdate) {
+      el.btnTopUpdate.disabled = true;
+      el.btnTopUpdate.textContent = 'Verificando...';
+    }
+  }
+  try {
+    await tauriCore.invoke('check_for_updates', { silent });
+  } catch (err) {
+    if (!silent) {
+      const msg = String(err || '');
+      if (/404|status code|fetch/i.test(msg)) {
+        showToast('Sem manifesto de update acessível (confira se a Secret TAURI_SIGNING_PRIVATE_KEY está no GitHub e se o repo está público ou GITHUB_TOKEN no Render).', true);
+      } else {
+        showToast(msg || 'Erro ao verificar atualizações.', true);
+      }
+    }
+  } finally {
+    if (!silent && el.btnTopUpdate) {
+      el.btnTopUpdate.disabled = false;
+      el.btnTopUpdate.textContent = '⬇ Atualizar';
+    }
+  }
+}
+
+el.btnCheckUpdates.addEventListener('click', () => triggerUpdateCheck(false));
+el.btnTopUpdate.addEventListener('click', () => triggerUpdateCheck(false));
 
 el.btnLogout.addEventListener('click', () => {
   closeModal('modal-profile');
@@ -2591,6 +2645,10 @@ el.sliderTtsVol.addEventListener('input', () => {
 });
 
 el.btnTestTts.addEventListener('click', () => {
+  try {
+    const origin = state.serverOrigin || normalizeServerOrigin(el.inputServerUrl.value);
+    audio.setNotificationConfig({ serverOrigin: origin });
+  } catch {}
   const sample = audio.buildAnnouncementText('peer-join', { nickname: 'Ricardinho' });
   audio.speakText(sample, { force: true });
 });
@@ -2682,6 +2740,9 @@ function syncTauriGlobalPtt() {
 function initTauriBridge() {
   const tauriEvent = window.__TAURI__?.event;
   if (!tauriEvent?.listen) return;
+  if (el.btnTopUpdate) {
+    el.btnTopUpdate.classList.remove('hidden');
+  }
   if (el.pttHintText) {
     el.pttHintText.textContent =
       'Push-to-Talk Global ativo no Open Speak Desktop — funciona mesmo dentro de jogos em tela cheia!';
@@ -2701,6 +2762,15 @@ function initTauriBridge() {
     const payload = event.payload || {};
     if (payload.message) {
       showToast(payload.message, payload.status === 'error');
+    }
+    if (el.btnTopUpdate) {
+      if (payload.status === 'downloading') {
+        el.btnTopUpdate.textContent = payload.percent ? `Baixando ${payload.percent}%` : 'Baixando...';
+      } else if (payload.status === 'restarting') {
+        el.btnTopUpdate.textContent = 'Reiniciando...';
+      } else {
+        el.btnTopUpdate.textContent = '⬇ Atualizar';
+      }
     }
   });
   tauriEvent.listen('deep-link', (event) => {
@@ -2840,6 +2910,9 @@ async function bootApp() {
   // Se o app desktop foi aberto via link openspeak://, processa o link direto
   const tauriCore = window.__TAURI__?.core;
   if (tauriCore?.invoke) {
+    setTimeout(() => {
+      triggerUpdateCheck(true);
+    }, 2500);
     try {
       const pending = await tauriCore.invoke('take_pending_deep_link');
       if (typeof pending === 'string' && pending.toLowerCase().startsWith('openspeak://')) {

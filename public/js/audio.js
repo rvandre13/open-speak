@@ -54,8 +54,11 @@ export class AudioEngine {
     this.notificationMode = 'voice'; // 'off' | 'beeps' | 'voice'
     this.voiceStyle = 'zoeira'; // 'zoeira' | 'classic'
     this.announceNicknames = true;
-    this.ttsVoiceURI = '';
-    this.ttsVolume = 0.7;
+    this.ttsVoiceURI = 'neural:pt-BR-FranciscaNeural';
+    this.ttsServerOrigin = '';
+    this.ttsVolume = 0.75;
+    this.ttsBlobCache = new Map(); // key -> objectUrl
+    this.currentTtsAudio = null;
     this.micTesting = false;
     this.micAvailable = false;
 
@@ -768,7 +771,7 @@ export class AudioEngine {
     return this.peerVolumes.has(peerId) ? this.peerVolumes.get(peerId) : 1;
   }
 
-  setNotificationConfig({ mode, style, announceNicknames, voiceURI, volume } = {}) {
+  setNotificationConfig({ mode, style, announceNicknames, voiceURI, volume, serverOrigin } = {}) {
     if (mode && ['off', 'beeps', 'voice'].includes(mode)) {
       this.notificationMode = mode;
       this.cuesEnabled = mode !== 'off';
@@ -781,6 +784,9 @@ export class AudioEngine {
     }
     if (typeof voiceURI === 'string') {
       this.ttsVoiceURI = voiceURI;
+    }
+    if (typeof serverOrigin === 'string') {
+      this.ttsServerOrigin = serverOrigin;
     }
     if (typeof volume === 'number') {
       this.ttsVolume = Math.max(0.1, Math.min(1, volume));
@@ -859,7 +865,80 @@ export class AudioEngine {
     }
   }
 
+  async speakNeural(text, { force = false } = {}) {
+    if (!text) return false;
+    if (!force && this.deafened) return false;
+
+    const origin =
+      this.ttsServerOrigin ||
+      (/^https?:$/i.test(window.location.protocol) ? window.location.origin : '');
+    if (!origin) return false;
+
+    const voiceId = this.ttsVoiceURI.startsWith('neural:')
+      ? this.ttsVoiceURI.slice('neural:'.length)
+      : 'pt-BR-FranciscaNeural';
+
+    const cacheKey = `${origin}|${voiceId}|${this.voiceStyle}|${text.toLowerCase()}`;
+
+    try {
+      let blobUrl = this.ttsBlobCache.get(cacheKey);
+      if (!blobUrl) {
+        const params = new URLSearchParams({
+          text,
+          voice: voiceId,
+          style: this.voiceStyle
+        });
+        const res = await fetch(`${origin}/api/tts?${params.toString()}`);
+        if (!res.ok) return false;
+        const blob = await res.blob();
+        blobUrl = URL.createObjectURL(blob);
+        this.ttsBlobCache.set(cacheKey, blobUrl);
+        if (this.ttsBlobCache.size > 80) {
+          const oldestKey = this.ttsBlobCache.keys().next().value;
+          const oldestUrl = this.ttsBlobCache.get(oldestKey);
+          if (oldestUrl) URL.revokeObjectURL(oldestUrl);
+          this.ttsBlobCache.delete(oldestKey);
+        }
+      }
+
+      if (!force && this.deafened) return false;
+
+      if (this.currentTtsAudio) {
+        try {
+          this.currentTtsAudio.pause();
+          this.currentTtsAudio.currentTime = 0;
+        } catch {}
+      }
+
+      const audioEl = new Audio(blobUrl);
+      audioEl.volume = this.ttsVolume;
+      if (this.outputDeviceId && this.outputDeviceId !== 'default' && typeof audioEl.setSinkId === 'function') {
+        audioEl.setSinkId(this.outputDeviceId).catch(() => {});
+      }
+      this.currentTtsAudio = audioEl;
+      await audioEl.play();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   speakText(text, { force = false } = {}) {
+    if (!text) return;
+    if (!force && this.deafened) return;
+
+    const wantsNeural = !this.ttsVoiceURI || this.ttsVoiceURI.startsWith('neural:');
+    if (wantsNeural) {
+      this.speakNeural(text, { force }).then((ok) => {
+        if (!ok) this.speakLocalFallback(text, { force });
+      });
+      return;
+    }
+
+    this.speakLocalFallback(text, { force });
+  }
+
+  speakLocalFallback(text, { force = false } = {}) {
     if (!text || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
     if (!force && this.deafened) return;
 
@@ -875,7 +954,7 @@ export class AudioEngine {
 
       const voices = this.getAvailableTtsVoices();
       const chosen =
-        (this.ttsVoiceURI && voices.find((v) => v.voiceURI === this.ttsVoiceURI)) ||
+        (this.ttsVoiceURI && !this.ttsVoiceURI.startsWith('neural:') && voices.find((v) => v.voiceURI === this.ttsVoiceURI)) ||
         voices.find((v) => /^pt[-_]BR$/i.test(v.lang)) ||
         voices.find((v) => /^pt/i.test(v.lang)) ||
         voices[0];
@@ -893,7 +972,7 @@ export class AudioEngine {
     const isDeafenEvent = eventType === 'deafen' || eventType === 'undeafen';
     if (this.deafened && !isDeafenEvent) return;
 
-    if (this.notificationMode === 'voice' && 'speechSynthesis' in window) {
+    if (this.notificationMode === 'voice') {
       const text = this.buildAnnouncementText(eventType, info);
       if (text) {
         this.speakText(text, { force: isDeafenEvent });

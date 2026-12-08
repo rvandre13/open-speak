@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
 import { RoomManager } from './roomManager.js';
 import { UserStore, canMoveOrModerate, VALID_ROLES } from './userStore.js';
+import { TtsService, NEURAL_VOICES } from './ttsService.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -143,6 +144,7 @@ export function createOpenSpeakServer(overrides = {}) {
     inviteCode: config.inviteCode,
     bootstrapAdmin: config.bootstrapAdmin
   });
+  const ttsService = new TtsService();
   const socketsByUserId = new Map();
 
   const handleHttpRequest = async (req, res) => {
@@ -170,6 +172,126 @@ export function createOpenSpeakServer(overrides = {}) {
         users: state.totalUsers,
         channels: state.channels.length
       });
+      return;
+    }
+
+    if (reqUrl.pathname === '/api/updates/latest.json' && req.method === 'GET') {
+      const repo = (process.env.GITHUB_REPO || 'rvandre13/open-speak').trim();
+      const ghToken = (process.env.GITHUB_TOKEN || '').trim();
+      const headers = {
+        'User-Agent': 'Open-Speak-Updater',
+        Accept: 'application/vnd.github+json'
+      };
+      if (ghToken) headers.Authorization = `Bearer ${ghToken}`;
+
+      try {
+        const relRes = await fetch(`https://api.github.com/repos/${repo}/releases/latest`, { headers });
+        if (!relRes.ok) {
+          sendHttpJson(res, 404, { ok: false, error: 'Nenhuma release acessível encontrada.' });
+          return;
+        }
+        const release = await relRes.json();
+        const manifestAsset = (release.assets || []).find((a) => a.name === 'latest.json');
+        if (!manifestAsset) {
+          sendHttpJson(res, 404, { ok: false, error: 'latest.json não publicado nesta release.' });
+          return;
+        }
+        const assetRes = await fetch(manifestAsset.url, {
+          headers: { ...headers, Accept: 'application/octet-stream' }
+        });
+        if (!assetRes.ok) {
+          sendHttpJson(res, 502, { ok: false, error: 'Falha ao ler latest.json da release.' });
+          return;
+        }
+        const manifest = await assetRes.json();
+        // Se o repositório for privado (com GITHUB_TOKEN), redireciona o download do .exe pelo nosso proxy autenticado
+        if (ghToken && manifest?.platforms?.['windows-x86_64']) {
+          const proto = req.headers['x-forwarded-proto'] || protocol;
+          const hostHeader = req.headers['x-forwarded-host'] || req.headers.host || 'localhost:3000';
+          manifest.platforms['windows-x86_64'].url = `${proto}://${hostHeader}/api/updates/download`;
+        }
+        sendHttpJson(res, 200, manifest);
+      } catch (err) {
+        sendHttpJson(res, 502, { ok: false, error: err?.message || 'Erro ao consultar atualizações.' });
+      }
+      return;
+    }
+
+    if (reqUrl.pathname === '/api/updates/download' && req.method === 'GET') {
+      const repo = (process.env.GITHUB_REPO || 'rvandre13/open-speak').trim();
+      const ghToken = (process.env.GITHUB_TOKEN || '').trim();
+      const headers = {
+        'User-Agent': 'Open-Speak-Updater',
+        Accept: 'application/vnd.github+json'
+      };
+      if (ghToken) headers.Authorization = `Bearer ${ghToken}`;
+
+      try {
+        const relRes = await fetch(`https://api.github.com/repos/${repo}/releases/latest`, { headers });
+        if (!relRes.ok) {
+          res.writeHead(404);
+          res.end('Not Found');
+          return;
+        }
+        const release = await relRes.json();
+        const exeAsset = (release.assets || []).find((a) => a.name === 'Open-Speak-Installer.exe');
+        if (!exeAsset) {
+          res.writeHead(404);
+          res.end('Installer Not Found');
+          return;
+        }
+        const binRes = await fetch(exeAsset.url, {
+          headers: { ...headers, Accept: 'application/octet-stream' }
+        });
+        if (!binRes.ok) {
+          res.writeHead(502);
+          res.end('Download Failed');
+          return;
+        }
+        const arrBuf = await binRes.arrayBuffer();
+        const buf = Buffer.from(arrBuf);
+        res.writeHead(200, {
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': buf.length,
+          'Content-Disposition': 'attachment; filename="Open-Speak-Installer.exe"'
+        });
+        res.end(buf);
+      } catch {
+        res.writeHead(502);
+        res.end('Proxy Error');
+      }
+      return;
+    }
+
+    if (reqUrl.pathname === '/api/tts/voices' && req.method === 'GET') {
+      sendHttpJson(res, 200, { ok: true, voices: NEURAL_VOICES });
+      return;
+    }
+
+    if (reqUrl.pathname === '/api/tts' && req.method === 'GET') {
+      const text = reqUrl.searchParams.get('text') || '';
+      const voice = reqUrl.searchParams.get('voice') || '';
+      const style = reqUrl.searchParams.get('style') || 'zoeira';
+      if (!text.trim()) {
+        sendHttpJson(res, 400, { ok: false, error: 'Texto vazio.' });
+        return;
+      }
+      try {
+        const audioBuf = await ttsService.synthesize(text, voice, style);
+        if (!audioBuf || !audioBuf.length) {
+          sendHttpJson(res, 502, { ok: false, error: 'Falha ao gerar voz neural.' });
+          return;
+        }
+        res.writeHead(200, {
+          'Content-Type': 'audio/mpeg',
+          'Content-Length': audioBuf.length,
+          'Access-Control-Allow-Origin': '*',
+          'Cache-Control': 'public, max-age=86400'
+        });
+        res.end(audioBuf);
+      } catch (err) {
+        sendHttpJson(res, 502, { ok: false, error: err?.message || 'Erro no serviço de voz neural.' });
+      }
       return;
     }
 

@@ -27,6 +27,7 @@
         <span id="ping-badge" class="mono-badge" title="Ping do servidor de sinalização (chat e troca de salas — a voz vai direta P2P)">Srv: -- ms</span>
         <span id="online-count" class="mono-badge" title="Jogadores online">0 online</span>
         <button id="btn-reset-audio" class="btn-ghost btn-sm" title="Reconectar áudio e microfone sem sair da sala">↻ Áudio</button>
+        <button id="btn-top-update" class="btn-ghost btn-sm hidden" title="Verificar e instalar atualizações do Open Speak">⬇ Atualizar</button>
         <button id="btn-admin" class="btn-ghost btn-sm" title="Painel de Administração / Ativar Admin">Admin</button>
         <button id="btn-account" class="account-pill hidden" title="Minha conta e sair (Logout)">
           <span id="account-avatar" class="avatar-circle sm">?</span>
@@ -394,7 +395,7 @@
           <div class="segmented-control cols-3">
             <button type="button" class="seg-btn" data-notif-mode="off">Desligado</button>
             <button type="button" class="seg-btn" data-notif-mode="beeps">Bipes sutis</button>
-            <button type="button" class="seg-btn active" data-notif-mode="voice">Voz (TTS)</button>
+            <button type="button" class="seg-btn active" data-notif-mode="voice">Voz Neural (LivePix)</button>
           </div>
         </div>
 
@@ -408,7 +409,7 @@
               </select>
             </label>
             <label class="field">
-              <span>Voz do sistema</span>
+              <span>Voz (Neural / Sistema)</span>
               <select id="select-tts-voice"></select>
             </label>
           </div>
@@ -496,7 +497,7 @@
           </div>
           <div class="row-between">
             <span class="muted-text">Versão</span>
-            <span class="mono-badge">v1.3.2</span>
+            <span class="mono-badge">v1.4.0</span>
           </div>
         </div>
 
@@ -576,6 +577,6 @@
   <!-- Toast de Notificação -->
   <div id="toast" class="toast hidden" role="status"></div>
 
-  <script type="module" src="/js/app.js?v=11"></script>
+  <script type="module" src="/js/app.js?v=12"></script>
 </body>
 </html>

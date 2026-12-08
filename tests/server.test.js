@@ -136,6 +136,11 @@ test('Open Speak: cadastro, login, WASM, canais com senha, chat e sinalização 
   const joinHtml = await joinRes.text();
   assert.match(joinHtml, /openspeak:\/\/connect/);
 
+  const voicesRes = await fetch(`${url}/api/tts/voices`);
+  assert.equal(voicesRes.status, 200);
+  const voicesJson = await voicesRes.json();
+  assert.ok(Array.isArray(voicesJson.voices) && voicesJson.voices.length >= 5);
+
   const wasmRes = await fetch(`${url}/vendor/rnnoise.wasm`);
   assert.equal(wasmRes.status, 200);
   assert.match(wasmRes.headers.get('content-type') || '', /application\/wasm/);

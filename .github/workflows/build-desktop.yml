@@ -54,7 +54,7 @@ jobs:
       - name: Prepare direct installer & updater manifest (latest.json)
         shell: pwsh
         env:
-          TAG_NAME: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v1.3.2-build-{0}', github.run_number) }}
+          TAG_NAME: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v1.4.0-build-{0}', github.run_number) }}
           REPO_SLUG: ${{ github.repository }}
         run: |
           New-Item -ItemType Directory -Force -Path release-assets | Out-Null
@@ -88,8 +88,8 @@ jobs:
       - name: Publish GitHub Release (direct installer + auto-updater manifest)
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v1.3.2-build-{0}', github.run_number) }}
-          name: Open Speak Desktop (${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v1.3.2-build-{0}', github.run_number) }})
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v1.4.0-build-{0}', github.run_number) }}
+          name: Open Speak Desktop (${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v1.4.0-build-{0}', github.run_number) }})
           body: |
             ## Open Speak — Instalador para Windows
             Baixe **`Open-Speak-Installer.exe`** abaixo e execute para instalar o Open Speak no seu PC.

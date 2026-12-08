@@ -20,6 +20,7 @@ struct UpdateStatusPayload {
     status: String,
     version: String,
     message: String,
+    percent: u8,
 }
 
 struct PendingDeepLink(Mutex<Option<String>>);
@@ -84,11 +85,38 @@ async fn run_auto_update(app: AppHandle, silent_when_latest: bool) -> Result<Str
                 UpdateStatusPayload {
                     status: "downloading".to_string(),
                     version: new_ver.clone(),
-                    message: format!("Baixando atualização v{} do Open Speak...", new_ver),
+                    message: format!("Nova versão v{} encontrada! Baixando atualização...", new_ver),
+                    percent: 0,
                 },
             );
 
-            if let Err(err) = update.download_and_install(|_, _| {}, || {}).await {
+            let progress_app = app.clone();
+            let progress_ver = new_ver.clone();
+            let mut downloaded: u64 = 0;
+
+            if let Err(err) = update
+                .download_and_install(
+                    move |chunk_len, content_len| {
+                        downloaded += chunk_len as u64;
+                        if let Some(total) = content_len {
+                            if total > 0 {
+                                let pct = ((downloaded * 100) / total).min(100) as u8;
+                                let _ = progress_app.emit(
+                                    "update-status",
+                                    UpdateStatusPayload {
+                                        status: "downloading".to_string(),
+                                        version: progress_ver.clone(),
+                                        message: String::new(),
+                                        percent: pct,
+                                    },
+                                );
+                            }
+                        }
+                    },
+                    || {},
+                )
+                .await
+            {
                 let err_msg = format!("Erro ao instalar atualização: {}", err);
                 let _ = app.emit(
                     "update-status",
@@ -96,6 +124,7 @@ async fn run_auto_update(app: AppHandle, silent_when_latest: bool) -> Result<Str
                         status: "error".to_string(),
                         version: new_ver,
                         message: err_msg.clone(),
+                        percent: 0,
                     },
                 );
                 return Err(err_msg);
@@ -107,6 +136,7 @@ async fn run_auto_update(app: AppHandle, silent_when_latest: bool) -> Result<Str
                     status: "restarting".to_string(),
                     version: new_ver,
                     message: "Atualização instalada! Reiniciando Open Speak...".to_string(),
+                    percent: 100,
                 },
             );
 
@@ -119,7 +149,8 @@ async fn run_auto_update(app: AppHandle, silent_when_latest: bool) -> Result<Str
                     UpdateStatusPayload {
                         status: "up-to-date".to_string(),
                         version: String::new(),
-                        message: "Open Speak já está na versão mais recente.".to_string(),
+                        message: "Open Speak já está na versão mais recente (v1.4.0).".to_string(),
+                        percent: 0,
                     },
                 );
             }
@@ -134,6 +165,7 @@ async fn run_auto_update(app: AppHandle, silent_when_latest: bool) -> Result<Str
                         status: "error".to_string(),
                         version: String::new(),
                         message: err_msg.clone(),
+                        percent: 0,
                     },
                 );
             }
@@ -143,8 +175,8 @@ async fn run_auto_update(app: AppHandle, silent_when_latest: bool) -> Result<Str
 }
 
 #[tauri::command]
-async fn check_for_updates(app: AppHandle) -> Result<String, String> {
-    run_auto_update(app, false).await
+async fn check_for_updates(app: AppHandle, silent: Option<bool>) -> Result<String, String> {
+    run_auto_update(app, silent.unwrap_or(false)).await
 }
 
 fn show_main_window(app: &AppHandle) {
@@ -234,14 +266,6 @@ fn main() {
             }
 
             tray_builder.build(app)?;
-
-            // Verificação automática de atualização ao iniciar o aplicativo
-            let startup_handle = app.handle().clone();
-            tauri::async_runtime::spawn(async move {
-                std::thread::sleep(std::time::Duration::from_secs(3));
-                let _ = run_auto_update(startup_handle, true).await;
-            });
-
             Ok(())
         })
         .on_window_event(|window, event| {
