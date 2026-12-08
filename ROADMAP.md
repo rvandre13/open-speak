@@ -1,6 +1,7 @@
 # Roadmap — Open Speak
 
 ## Próximas Melhorias (Fila)
+- [ ] **Login automático blindado com credenciais salvas localmente:** salvar localmente os dados de login no app Desktop (com proteção contra hibernação do Render / expiração de token — retenta conectar automaticamente sem apagar a sessão nem pedir login de novo ao abrir o app).
 - [ ] **Atalhos globais extras no Desktop:** atalhos globais para Mutar Mic, Deafen e Trocar de Sala dentro de jogos em tela cheia.
 - [ ] **Overlay minimalista in-game:** janelinha transparente opcional no canto da tela mostrando quem está falando.
 - [ ] **Qualidade Opus selecionável por sala** (`24` / `40` / `64 kbps`) + indicador de perda de pacotes (`%`).
