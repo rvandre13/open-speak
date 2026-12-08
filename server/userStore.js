@@ -6,6 +6,7 @@ import pg from 'pg';
 const { Pool } = pg;
 
 export const VALID_ROLES = new Set(['user', 'mod', 'admin']);
+export const DEFAULT_SERVER_ID = 'main';
 
 export const MOD_PERMISSION_KEYS = [
   'moveUsers',
@@ -104,13 +105,15 @@ export class UserStore {
     sessionSecret = '',
     adminToken = '',
     inviteCode = '',
-    bootstrapAdmin = null
+    bootstrapAdmin = null,
+    defaultServerName = 'Open Speak Server'
   } = {}) {
     this.databaseUrl = typeof databaseUrl === 'string' ? databaseUrl.trim() : '';
     this.filePath = filePath;
     this.adminToken = typeof adminToken === 'string' ? adminToken.trim() : '';
     this.inviteCode = typeof inviteCode === 'string' ? inviteCode.trim() : '';
     this.bootstrapAdmin = bootstrapAdmin;
+    this.defaultServerName = normalizeUsername(defaultServerName).slice(0, 32) || 'Open Speak Server';
     this.sessionSecret =
       sessionSecret ||
       crypto
@@ -121,8 +124,10 @@ export class UserStore {
     this.pool = null;
     this.storageType = this.databaseUrl ? 'postgresql' : this.filePath ? 'json' : 'memory';
     this.accounts = new Map(); // usernameLower -> { username, passwordHash, role, permissions, createdAt }
-    this.bans = new Map(); // ip -> { ip, nickname, reason, by, bannedAt }
-    this.channels = new Map(); // channelId -> { id, name, description, isCategory, parentId, passwordHash, order, createdAt }
+    this.servers = new Map(); // serverId -> { id, name, icon, ownerUsername, inviteCode, createdAt }
+    this.memberships = new Map(); // serverId -> Map<usernameLower, { serverId, usernameLower, role, permissions, joinedAt }>
+    this.serverBans = new Map(); // serverId -> Map<ip, { serverId, ip, nickname, reason, by, bannedAt }>
+    this.channels = new Map(); // channelId -> { id, serverId, name, description, isCategory, parentId, passwordHash, order, createdAt }
     this.initialized = false;
   }
 
@@ -164,8 +169,43 @@ export class UserStore {
       `);
 
       await this.pool.query(`
+        CREATE TABLE IF NOT EXISTS openspeak_servers (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          icon TEXT NOT NULL DEFAULT '',
+          owner_username TEXT NOT NULL DEFAULT 'system',
+          invite_code TEXT UNIQUE NOT NULL,
+          created_at BIGINT NOT NULL
+        );
+      `);
+
+      await this.pool.query(`
+        CREATE TABLE IF NOT EXISTS openspeak_server_members (
+          server_id TEXT NOT NULL,
+          username_lower TEXT NOT NULL,
+          role TEXT NOT NULL DEFAULT 'user',
+          permissions TEXT,
+          joined_at BIGINT NOT NULL,
+          PRIMARY KEY (server_id, username_lower)
+        );
+      `);
+
+      await this.pool.query(`
+        CREATE TABLE IF NOT EXISTS openspeak_server_bans (
+          server_id TEXT NOT NULL,
+          ip TEXT NOT NULL,
+          nickname TEXT NOT NULL,
+          reason TEXT NOT NULL,
+          banned_by TEXT NOT NULL,
+          banned_at BIGINT NOT NULL,
+          PRIMARY KEY (server_id, ip)
+        );
+      `);
+
+      await this.pool.query(`
         CREATE TABLE IF NOT EXISTS openspeak_channels (
           id TEXT PRIMARY KEY,
+          server_id TEXT NOT NULL DEFAULT 'main',
           name TEXT NOT NULL,
           description TEXT NOT NULL DEFAULT '',
           is_category BOOLEAN NOT NULL DEFAULT FALSE,
@@ -174,6 +214,17 @@ export class UserStore {
           sort_order INT NOT NULL DEFAULT 0,
           created_at BIGINT NOT NULL
         );
+      `);
+
+      await this.pool.query(`
+        ALTER TABLE openspeak_channels ADD COLUMN IF NOT EXISTS server_id TEXT NOT NULL DEFAULT 'main';
+      `);
+
+      // Migra banimentos legados (se existirem) para o servidor principal
+      await this.pool.query(`
+        INSERT INTO openspeak_server_bans (server_id, ip, nickname, reason, banned_by, banned_at)
+        SELECT 'main', ip, nickname, reason, banned_by, banned_at FROM openspeak_bans
+        ON CONFLICT (server_id, ip) DO NOTHING;
       `);
 
       const usersRes = await this.pool.query(
@@ -196,11 +247,46 @@ export class UserStore {
         });
       }
 
+      const srvRes = await this.pool.query(
+        'SELECT id, name, icon, owner_username, invite_code, created_at FROM openspeak_servers ORDER BY created_at ASC'
+      );
+      for (const row of srvRes.rows) {
+        this.servers.set(row.id, {
+          id: row.id,
+          name: row.name,
+          icon: row.icon || '',
+          ownerUsername: row.owner_username || 'system',
+          inviteCode: row.invite_code,
+          createdAt: Number(row.created_at) || Date.now()
+        });
+      }
+
+      const memRes = await this.pool.query(
+        'SELECT server_id, username_lower, role, permissions, joined_at FROM openspeak_server_members'
+      );
+      for (const row of memRes.rows) {
+        let parsedPerms = null;
+        if (row.permissions) {
+          try {
+            parsedPerms = JSON.parse(row.permissions);
+          } catch {}
+        }
+        const role = VALID_ROLES.has(row.role) ? row.role : 'user';
+        this._setMemberLocal(row.server_id, row.username_lower, {
+          serverId: row.server_id,
+          usernameLower: row.username_lower,
+          role,
+          permissions: role === 'mod' ? sanitizeModPermissions(parsedPerms) : null,
+          joinedAt: Number(row.joined_at) || Date.now()
+        });
+      }
+
       const bansRes = await this.pool.query(
-        'SELECT ip, nickname, reason, banned_by, banned_at FROM openspeak_bans'
+        'SELECT server_id, ip, nickname, reason, banned_by, banned_at FROM openspeak_server_bans'
       );
       for (const row of bansRes.rows) {
-        this.bans.set(row.ip, {
+        this._setBanLocal(row.server_id, {
+          serverId: row.server_id,
           ip: row.ip,
           nickname: row.nickname,
           reason: row.reason,
@@ -210,11 +296,12 @@ export class UserStore {
       }
 
       const chRes = await this.pool.query(
-        'SELECT id, name, description, is_category, parent_id, password_hash, sort_order, created_at FROM openspeak_channels ORDER BY sort_order ASC, created_at ASC'
+        'SELECT id, server_id, name, description, is_category, parent_id, password_hash, sort_order, created_at FROM openspeak_channels ORDER BY sort_order ASC, created_at ASC'
       );
       for (const row of chRes.rows) {
         this.channels.set(row.id, {
           id: row.id,
+          serverId: row.server_id || DEFAULT_SERVER_ID,
           name: row.name,
           description: row.description || '',
           isCategory: Boolean(row.is_category),
@@ -239,6 +326,7 @@ export class UserStore {
           username: clean.slice(0, 24),
           passwordHash: hashPassword(String(this.bootstrapAdmin.password)),
           role: 'admin',
+          permissions: null,
           createdAt: Date.now()
         };
         this.accounts.set(key, acc);
@@ -246,7 +334,51 @@ export class UserStore {
       }
     }
 
+    // Garante que o servidor principal ('main') sempre exista
+    if (!this.servers.has(DEFAULT_SERVER_ID)) {
+      const mainSrv = {
+        id: DEFAULT_SERVER_ID,
+        name: this.defaultServerName,
+        icon: '',
+        ownerUsername: 'system',
+        inviteCode: 'principal',
+        createdAt: Date.now()
+      };
+      this.servers.set(DEFAULT_SERVER_ID, mainSrv);
+      await this.persistServer(mainSrv);
+    }
+
+    // Backfill: garante que todas as contas já existentes façam parte do servidor principal ('main')
+    for (const [key, acc] of this.accounts.entries()) {
+      const mainMembers = this.memberships.get(DEFAULT_SERVER_ID);
+      if (!mainMembers || !mainMembers.has(key)) {
+        const mem = {
+          serverId: DEFAULT_SERVER_ID,
+          usernameLower: key,
+          role: acc.role,
+          permissions: acc.role === 'mod' ? sanitizeModPermissions(acc.permissions) : null,
+          joinedAt: acc.createdAt || Date.now()
+        };
+        this._setMemberLocal(DEFAULT_SERVER_ID, key, mem);
+        await this.persistMember(mem);
+      }
+    }
+
     this.initialized = true;
+  }
+
+  _setMemberLocal(serverId, usernameLower, member) {
+    if (!this.memberships.has(serverId)) {
+      this.memberships.set(serverId, new Map());
+    }
+    this.memberships.get(serverId).set(usernameLower, member);
+  }
+
+  _setBanLocal(serverId, entry) {
+    if (!this.serverBans.has(serverId)) {
+      this.serverBans.set(serverId, new Map());
+    }
+    this.serverBans.get(serverId).set(entry.ip, entry);
   }
 
   async close() {
@@ -276,7 +408,9 @@ export class UserStore {
       const bans = Array.isArray(parsed?.bans) ? parsed.bans : [];
       for (const b of bans) {
         if (!b?.ip) continue;
-        this.bans.set(String(b.ip), {
+        const sid = b.serverId ? String(b.serverId) : DEFAULT_SERVER_ID;
+        this._setBanLocal(sid, {
+          serverId: sid,
           ip: String(b.ip),
           nickname: String(b.nickname || 'Desconhecido'),
           reason: String(b.reason || 'Banido'),
@@ -284,11 +418,36 @@ export class UserStore {
           bannedAt: Number(b.bannedAt) || Date.now()
         });
       }
+      const servers = Array.isArray(parsed?.servers) ? parsed.servers : [];
+      for (const srv of servers) {
+        if (!srv?.id || !srv?.name) continue;
+        this.servers.set(String(srv.id), {
+          id: String(srv.id),
+          name: String(srv.name),
+          icon: String(srv.icon || ''),
+          ownerUsername: String(srv.ownerUsername || 'system'),
+          inviteCode: String(srv.inviteCode || srv.id),
+          createdAt: Number(srv.createdAt) || Date.now()
+        });
+      }
+      const members = Array.isArray(parsed?.members) ? parsed.members : [];
+      for (const m of members) {
+        if (!m?.serverId || !m?.usernameLower) continue;
+        const role = VALID_ROLES.has(m.role) ? m.role : 'user';
+        this._setMemberLocal(String(m.serverId), String(m.usernameLower).toLowerCase(), {
+          serverId: String(m.serverId),
+          usernameLower: String(m.usernameLower).toLowerCase(),
+          role,
+          permissions: role === 'mod' ? sanitizeModPermissions(m.permissions) : null,
+          joinedAt: Number(m.joinedAt) || Date.now()
+        });
+      }
       const channels = Array.isArray(parsed?.channels) ? parsed.channels : [];
       for (const ch of channels) {
         if (!ch?.id || !ch?.name) continue;
         this.channels.set(String(ch.id), {
           id: String(ch.id),
+          serverId: ch.serverId ? String(ch.serverId) : DEFAULT_SERVER_ID,
           name: String(ch.name),
           description: String(ch.description || ''),
           isCategory: Boolean(ch.isCategory),
@@ -307,14 +466,75 @@ export class UserStore {
     if (!this.filePath) return;
     const dir = path.dirname(this.filePath);
     fs.mkdirSync(dir, { recursive: true });
+    const flatMembers = [];
+    for (const map of this.memberships.values()) {
+      for (const m of map.values()) flatMembers.push(m);
+    }
+    const flatBans = [];
+    for (const map of this.serverBans.values()) {
+      for (const b of map.values()) flatBans.push(b);
+    }
     const payload = {
       users: Array.from(this.accounts.values()),
-      bans: Array.from(this.bans.values()),
+      servers: Array.from(this.servers.values()),
+      members: flatMembers,
+      bans: flatBans,
       channels: Array.from(this.channels.values())
     };
     const tmpPath = `${this.filePath}.tmp`;
     fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), 'utf-8');
     fs.renameSync(tmpPath, this.filePath);
+  }
+
+  async persistServer(srv) {
+    if (this.pool) {
+      await this.pool.query(
+        `INSERT INTO openspeak_servers (id, name, icon, owner_username, invite_code, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         ON CONFLICT (id)
+         DO UPDATE SET name = EXCLUDED.name, icon = EXCLUDED.icon, invite_code = EXCLUDED.invite_code`,
+        [srv.id, srv.name, srv.icon || '', srv.ownerUsername, srv.inviteCode, srv.createdAt]
+      );
+    } else {
+      this.saveJson();
+    }
+  }
+
+  async persistDeleteServer(serverId) {
+    if (this.pool) {
+      await this.pool.query('DELETE FROM openspeak_server_members WHERE server_id = $1', [serverId]);
+      await this.pool.query('DELETE FROM openspeak_server_bans WHERE server_id = $1', [serverId]);
+      await this.pool.query('DELETE FROM openspeak_channels WHERE server_id = $1', [serverId]);
+      await this.pool.query('DELETE FROM openspeak_servers WHERE id = $1', [serverId]);
+    } else {
+      this.saveJson();
+    }
+  }
+
+  async persistMember(mem) {
+    const permsJson = mem.role === 'mod' ? JSON.stringify(sanitizeModPermissions(mem.permissions)) : null;
+    if (this.pool) {
+      await this.pool.query(
+        `INSERT INTO openspeak_server_members (server_id, username_lower, role, permissions, joined_at)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (server_id, username_lower)
+         DO UPDATE SET role = EXCLUDED.role, permissions = EXCLUDED.permissions`,
+        [mem.serverId, mem.usernameLower, mem.role, permsJson, mem.joinedAt]
+      );
+    } else {
+      this.saveJson();
+    }
+  }
+
+  async persistDeleteMember(serverId, usernameLower) {
+    if (this.pool) {
+      await this.pool.query(
+        'DELETE FROM openspeak_server_members WHERE server_id = $1 AND username_lower = $2',
+        [serverId, usernameLower]
+      );
+    } else {
+      this.saveJson();
+    }
   }
 
   async persistAccount(key, acc) {
@@ -333,7 +553,11 @@ export class UserStore {
   }
 
   async persistDeleteAccount(key) {
+    for (const memMap of this.memberships.values()) {
+      memMap.delete(key);
+    }
     if (this.pool) {
+      await this.pool.query('DELETE FROM openspeak_server_members WHERE username_lower = $1', [key]);
       await this.pool.query('DELETE FROM openspeak_users WHERE username_lower = $1', [key]);
     } else {
       this.saveJson();
@@ -343,20 +567,20 @@ export class UserStore {
   async persistBan(entry) {
     if (this.pool) {
       await this.pool.query(
-        `INSERT INTO openspeak_bans (ip, nickname, reason, banned_by, banned_at)
-         VALUES ($1, $2, $3, $4, $5)
-         ON CONFLICT (ip)
+        `INSERT INTO openspeak_server_bans (server_id, ip, nickname, reason, banned_by, banned_at)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         ON CONFLICT (server_id, ip)
          DO UPDATE SET nickname = EXCLUDED.nickname, reason = EXCLUDED.reason, banned_by = EXCLUDED.banned_by, banned_at = EXCLUDED.banned_at`,
-        [entry.ip, entry.nickname, entry.reason, entry.by, entry.bannedAt]
+        [entry.serverId, entry.ip, entry.nickname, entry.reason, entry.by, entry.bannedAt]
       );
     } else {
       this.saveJson();
     }
   }
 
-  async persistDeleteBan(ip) {
+  async persistDeleteBan(serverId, ip) {
     if (this.pool) {
-      await this.pool.query('DELETE FROM openspeak_bans WHERE ip = $1', [ip]);
+      await this.pool.query('DELETE FROM openspeak_server_bans WHERE server_id = $1 AND ip = $2', [serverId, ip]);
     } else {
       this.saveJson();
     }
@@ -424,11 +648,15 @@ export class UserStore {
       username: check.cleanName,
       passwordHash: hashPassword(password),
       role: validAdminToken ? 'admin' : 'user',
+      permissions: null,
       createdAt: Date.now()
     };
 
     this.accounts.set(check.key, account);
     await this.persistAccount(check.key, account);
+
+    // Matricula automaticamente no servidor principal ('main')
+    await this.addMemberToServer(DEFAULT_SERVER_ID, account.username, account.role, null);
 
     return {
       ok: true,
@@ -452,11 +680,13 @@ export class UserStore {
       username: check.cleanName,
       passwordHash: hashPassword(password),
       role,
+      permissions: role === 'mod' ? sanitizeModPermissions() : null,
       createdAt: Date.now()
     };
 
     this.accounts.set(check.key, account);
     await this.persistAccount(check.key, account);
+    await this.addMemberToServer(DEFAULT_SERVER_ID, account.username, role, account.permissions);
     return { ok: true, account: this.serializeAccount(account) };
   }
 
@@ -481,7 +711,244 @@ export class UserStore {
     return acc ? this.serializeAccount(acc) : null;
   }
 
-  async setRole(username, nextRole) {
+  // --- Multi-Servidor (Servidores Individuais estilo Discord) ---
+
+  _makeInviteCode(baseName) {
+    const slug =
+      String(baseName || '')
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-z0-9]+/g, '')
+        .slice(0, 10) || 'srv';
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const code = `${slug}-${crypto.randomBytes(2).toString('hex')}`;
+      if (!this.getServerByInvite(code)) return code;
+    }
+    return crypto.randomBytes(4).toString('hex');
+  }
+
+  getServer(serverId) {
+    return this.servers.get(serverId) || null;
+  }
+
+  getServerByInvite(rawCode) {
+    if (typeof rawCode !== 'string') return null;
+    const cleaned = rawCode.trim().toLowerCase();
+    if (!cleaned) return null;
+    for (const srv of this.servers.values()) {
+      if (srv.inviteCode.toLowerCase() === cleaned || srv.id.toLowerCase() === cleaned) {
+        return srv;
+      }
+    }
+    return null;
+  }
+
+  listAllServers() {
+    return Array.from(this.servers.values()).sort((a, b) => {
+      if (a.id === DEFAULT_SERVER_ID) return -1;
+      if (b.id === DEFAULT_SERVER_ID) return 1;
+      return a.createdAt - b.createdAt;
+    });
+  }
+
+  async createServer({ name, ownerUsername, icon = '' }) {
+    const cleanName = normalizeUsername(name).slice(0, 32);
+    if (cleanName.length < 2) {
+      return { ok: false, code: 'INVALID_SERVER_NAME', error: 'O nome do servidor deve ter pelo menos 2 caracteres.' };
+    }
+    const ownerKey = String(ownerUsername || '').toLowerCase();
+    const ownerAcc = this.accounts.get(ownerKey);
+    if (!ownerAcc) {
+      return { ok: false, code: 'ACCOUNT_NOT_FOUND', error: 'Conta não encontrada.' };
+    }
+
+    const slug =
+      cleanName
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 16) || 'srv';
+    const id = `srv-${slug}-${crypto.randomBytes(3).toString('hex')}`;
+    const inviteCode = this._makeInviteCode(cleanName);
+
+    const server = {
+      id,
+      name: cleanName,
+      icon: normalizeUsername(icon).slice(0, 4),
+      ownerUsername: ownerAcc.username,
+      inviteCode,
+      createdAt: Date.now()
+    };
+
+    this.servers.set(id, server);
+    await this.persistServer(server);
+    await this.addMemberToServer(id, ownerAcc.username, 'admin', null);
+
+    return { ok: true, server };
+  }
+
+  async renameServer(serverId, newName) {
+    const srv = this.servers.get(serverId);
+    if (!srv) {
+      return { ok: false, code: 'SERVER_NOT_FOUND', error: 'Servidor não encontrado.' };
+    }
+    const clean = normalizeUsername(newName).slice(0, 32);
+    if (clean.length < 2) {
+      return { ok: false, code: 'INVALID_SERVER_NAME', error: 'Informe um nome válido (mín. 2 caracteres).' };
+    }
+    srv.name = clean;
+    await this.persistServer(srv);
+    return { ok: true, server: srv };
+  }
+
+  async regenerateInviteCode(serverId) {
+    const srv = this.servers.get(serverId);
+    if (!srv) {
+      return { ok: false, code: 'SERVER_NOT_FOUND', error: 'Servidor não encontrado.' };
+    }
+    srv.inviteCode = this._makeInviteCode(srv.name);
+    await this.persistServer(srv);
+    return { ok: true, server: srv };
+  }
+
+  async deleteServer(serverId) {
+    if (serverId === DEFAULT_SERVER_ID) {
+      return { ok: false, code: 'CANNOT_DELETE_MAIN', error: 'Não é possível excluir o servidor principal.' };
+    }
+    if (!this.servers.has(serverId)) {
+      return { ok: false, code: 'SERVER_NOT_FOUND', error: 'Servidor não encontrado.' };
+    }
+    this.servers.delete(serverId);
+    this.memberships.delete(serverId);
+    this.serverBans.delete(serverId);
+    for (const [chId, ch] of this.channels.entries()) {
+      if (ch.serverId === serverId) this.channels.delete(chId);
+    }
+    await this.persistDeleteServer(serverId);
+    return { ok: true };
+  }
+
+  async addMemberToServer(serverId, username, role = 'user', permissions = null) {
+    if (!this.servers.has(serverId)) return null;
+    const key = String(username || '').toLowerCase();
+    if (!key) return null;
+    const validRole = VALID_ROLES.has(role) ? role : 'user';
+    const mem = {
+      serverId,
+      usernameLower: key,
+      role: validRole,
+      permissions: validRole === 'mod' ? sanitizeModPermissions(permissions) : null,
+      joinedAt: Date.now()
+    };
+    this._setMemberLocal(serverId, key, mem);
+    await this.persistMember(mem);
+    return mem;
+  }
+
+  async joinServerByInvite(username, rawCode) {
+    const srv = this.getServerByInvite(rawCode);
+    if (!srv) {
+      return { ok: false, code: 'INVALID_INVITE', error: 'Link ou código de convite não encontrado.' };
+    }
+    const key = String(username || '').toLowerCase();
+    const acc = this.accounts.get(key);
+    if (!acc) {
+      return { ok: false, code: 'ACCOUNT_NOT_FOUND', error: 'Conta não encontrada.' };
+    }
+    const existing = this.memberships.get(srv.id)?.get(key);
+    if (!existing) {
+      const defaultRole = srv.id === DEFAULT_SERVER_ID ? acc.role : 'user';
+      await this.addMemberToServer(srv.id, acc.username, defaultRole, null);
+    }
+    return { ok: true, server: srv, alreadyMember: Boolean(existing) };
+  }
+
+  async leaveServer(username, serverId) {
+    if (serverId === DEFAULT_SERVER_ID) {
+      return { ok: false, code: 'CANNOT_LEAVE_MAIN', error: 'Você não pode sair do servidor principal.' };
+    }
+    const srv = this.servers.get(serverId);
+    if (!srv) {
+      return { ok: false, code: 'SERVER_NOT_FOUND', error: 'Servidor não encontrado.' };
+    }
+    const key = String(username || '').toLowerCase();
+    if (srv.ownerUsername.toLowerCase() === key) {
+      return {
+        ok: false,
+        code: 'OWNER_CANNOT_LEAVE',
+        error: 'Você é o dono deste servidor. Use "Excluir servidor" se quiser removê-lo.'
+      };
+    }
+    this.memberships.get(serverId)?.delete(key);
+    await this.persistDeleteMember(serverId, key);
+    return { ok: true };
+  }
+
+  getServerMember(serverId, username) {
+    const key = String(username || '').toLowerCase();
+    const acc = this.accounts.get(key);
+    if (!acc) return null;
+    const mem = this.memberships.get(serverId)?.get(key);
+    if (!mem) return null;
+    return {
+      username: acc.username,
+      role: mem.role,
+      permissions: resolvePermissions(mem.role, mem.permissions),
+      joinedAt: mem.joinedAt,
+      createdAt: acc.createdAt
+    };
+  }
+
+  getUserServers(username) {
+    const key = String(username || '').toLowerCase();
+    const result = [];
+    for (const srv of this.listAllServers()) {
+      const memMap = this.memberships.get(srv.id);
+      const mem = memMap?.get(key);
+      if (!mem) continue;
+      result.push({
+        id: srv.id,
+        name: srv.name,
+        icon: srv.icon || '',
+        ownerUsername: srv.ownerUsername,
+        inviteCode: srv.inviteCode,
+        isMain: srv.id === DEFAULT_SERVER_ID,
+        isOwner: srv.ownerUsername.toLowerCase() === key,
+        role: mem.role,
+        permissions: resolvePermissions(mem.role, mem.permissions),
+        memberCount: memMap ? memMap.size : 0,
+        createdAt: srv.createdAt
+      });
+    }
+    return result;
+  }
+
+  listServerMembers(serverId) {
+    const memMap = this.memberships.get(serverId);
+    if (!memMap) return [];
+    const order = { admin: 0, mod: 1, user: 2 };
+    const list = [];
+    for (const [key, mem] of memMap.entries()) {
+      const acc = this.accounts.get(key);
+      if (!acc) continue;
+      list.push({
+        username: acc.username,
+        role: mem.role,
+        permissions: resolvePermissions(mem.role, mem.permissions),
+        createdAt: acc.createdAt,
+        joinedAt: mem.joinedAt
+      });
+    }
+    return list.sort((a, b) => {
+      if (order[a.role] !== order[b.role]) return order[a.role] - order[b.role];
+      return a.username.localeCompare(b.username, 'pt-BR');
+    });
+  }
+
+  async setMemberRole(serverId, username, nextRole) {
     if (!VALID_ROLES.has(nextRole)) {
       return { ok: false, code: 'INVALID_ROLE', error: 'Cargo inválido. Use user, mod ou admin.' };
     }
@@ -490,34 +957,89 @@ export class UserStore {
     if (!acc) {
       return { ok: false, code: 'ACCOUNT_NOT_FOUND', error: 'Conta não encontrada.' };
     }
-    acc.role = nextRole;
-    if (nextRole === 'mod') {
-      acc.permissions = sanitizeModPermissions(acc.permissions);
-    } else {
-      acc.permissions = null;
+    const srv = this.servers.get(serverId);
+    if (!srv) {
+      return { ok: false, code: 'SERVER_NOT_FOUND', error: 'Servidor não encontrado.' };
     }
-    await this.persistAccount(key, acc);
-    return { ok: true, account: this.serializeAccount(acc) };
+    if (srv.ownerUsername.toLowerCase() === key && nextRole !== 'admin') {
+      return { ok: false, code: 'CANNOT_DEMOTE_OWNER', error: 'Não é possível remover o Admin do dono do servidor.' };
+    }
+
+    let mem = this.memberships.get(serverId)?.get(key);
+    if (!mem) {
+      mem = {
+        serverId,
+        usernameLower: key,
+        role: nextRole,
+        permissions: nextRole === 'mod' ? sanitizeModPermissions() : null,
+        joinedAt: Date.now()
+      };
+      this._setMemberLocal(serverId, key, mem);
+    } else {
+      mem.role = nextRole;
+      mem.permissions = nextRole === 'mod' ? sanitizeModPermissions(mem.permissions) : null;
+    }
+    await this.persistMember(mem);
+
+    if (serverId === DEFAULT_SERVER_ID) {
+      acc.role = nextRole;
+      acc.permissions = mem.permissions;
+      await this.persistAccount(key, acc);
+    }
+
+    return {
+      ok: true,
+      account: {
+        username: acc.username,
+        role: mem.role,
+        permissions: resolvePermissions(mem.role, mem.permissions),
+        createdAt: acc.createdAt
+      }
+    };
+  }
+
+  async setMemberPermissions(serverId, username, rawPermissions) {
+    const key = String(username || '').toLowerCase();
+    const acc = this.accounts.get(key);
+    const mem = this.memberships.get(serverId)?.get(key);
+    if (!acc || !mem) {
+      return { ok: false, code: 'ACCOUNT_NOT_FOUND', error: 'Membro não encontrado neste servidor.' };
+    }
+    if (mem.role !== 'mod') {
+      return { ok: false, code: 'NOT_A_MOD', error: 'Permissões personalizadas aplicam-se apenas a Moderadores.' };
+    }
+    mem.permissions = sanitizeModPermissions(rawPermissions);
+    await this.persistMember(mem);
+
+    if (serverId === DEFAULT_SERVER_ID) {
+      acc.permissions = mem.permissions;
+      await this.persistAccount(key, acc);
+    }
+
+    return {
+      ok: true,
+      account: {
+        username: acc.username,
+        role: mem.role,
+        permissions: resolvePermissions(mem.role, mem.permissions),
+        createdAt: acc.createdAt
+      }
+    };
+  }
+
+  async setRole(username, nextRole) {
+    return this.setMemberRole(DEFAULT_SERVER_ID, username, nextRole);
   }
 
   async setPermissions(username, rawPermissions) {
-    const key = String(username || '').toLowerCase();
-    const acc = this.accounts.get(key);
-    if (!acc) {
-      return { ok: false, code: 'ACCOUNT_NOT_FOUND', error: 'Conta não encontrada.' };
-    }
-    if (acc.role !== 'mod') {
-      return { ok: false, code: 'NOT_A_MOD', error: 'Permissões personalizadas aplicam-se apenas a Moderadores.' };
-    }
-    acc.permissions = sanitizeModPermissions(rawPermissions);
-    await this.persistAccount(key, acc);
-    return { ok: true, account: this.serializeAccount(acc) };
+    return this.setMemberPermissions(DEFAULT_SERVER_ID, username, rawPermissions);
   }
 
   async saveChannel(channel) {
     if (!channel?.id) return;
     const record = {
       id: String(channel.id),
+      serverId: channel.serverId ? String(channel.serverId) : DEFAULT_SERVER_ID,
       name: String(channel.name),
       description: String(channel.description || ''),
       isCategory: Boolean(channel.isCategory),
@@ -529,13 +1051,15 @@ export class UserStore {
     this.channels.set(record.id, record);
     if (this.pool) {
       await this.pool.query(
-        `INSERT INTO openspeak_channels (id, name, description, is_category, parent_id, password_hash, sort_order, created_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        `INSERT INTO openspeak_channels (id, server_id, name, description, is_category, parent_id, password_hash, sort_order, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
          ON CONFLICT (id)
-         DO UPDATE SET name = EXCLUDED.name, description = EXCLUDED.description, is_category = EXCLUDED.is_category,
-                       parent_id = EXCLUDED.parent_id, password_hash = EXCLUDED.password_hash, sort_order = EXCLUDED.sort_order`,
+         DO UPDATE SET server_id = EXCLUDED.server_id, name = EXCLUDED.name, description = EXCLUDED.description,
+                       is_category = EXCLUDED.is_category, parent_id = EXCLUDED.parent_id,
+                       password_hash = EXCLUDED.password_hash, sort_order = EXCLUDED.sort_order`,
         [
           record.id,
+          record.serverId,
           record.name,
           record.description,
           record.isCategory,
@@ -559,11 +1083,13 @@ export class UserStore {
     }
   }
 
-  listChannels() {
-    return Array.from(this.channels.values()).sort((a, b) => {
-      if (a.order !== b.order) return a.order - b.order;
-      return a.createdAt - b.createdAt;
-    });
+  listChannels(serverId = null) {
+    return Array.from(this.channels.values())
+      .filter((c) => !serverId || (c.serverId || DEFAULT_SERVER_ID) === serverId)
+      .sort((a, b) => {
+        if (a.order !== b.order) return a.order - b.order;
+        return a.createdAt - b.createdAt;
+      });
   }
 
   async resetPassword(username, newPassword) {
@@ -600,34 +1126,55 @@ export class UserStore {
       });
   }
 
-  async addBan(ip, { nickname = 'Desconhecido', reason = 'Banido por um administrador.', by = 'Admin' } = {}) {
+  async addServerBan(serverId, ip, { nickname = 'Desconhecido', reason = 'Banido por um administrador.', by = 'Admin' } = {}) {
     if (!ip || ip === 'unknown') return null;
+    const sid = serverId || DEFAULT_SERVER_ID;
     const entry = {
+      serverId: sid,
       ip: String(ip).trim(),
       nickname: normalizeUsername(nickname).slice(0, 24) || 'Desconhecido',
       reason: normalizeUsername(reason).slice(0, 120) || 'Banido por um administrador.',
       by: normalizeUsername(by).slice(0, 24) || 'Admin',
       bannedAt: Date.now()
     };
-    this.bans.set(entry.ip, entry);
+    this._setBanLocal(sid, entry);
     await this.persistBan(entry);
     return entry;
   }
 
-  async removeBan(ip) {
-    const existed = this.bans.delete(ip);
+  async removeServerBan(serverId, ip) {
+    const sid = serverId || DEFAULT_SERVER_ID;
+    const existed = Boolean(this.serverBans.get(sid)?.delete(ip));
     if (existed) {
-      await this.persistDeleteBan(ip);
+      await this.persistDeleteBan(sid, ip);
     }
     return existed;
   }
 
+  getServerBan(serverId, ip) {
+    return this.serverBans.get(serverId || DEFAULT_SERVER_ID)?.get(ip) || null;
+  }
+
+  listServerBans(serverId) {
+    const map = this.serverBans.get(serverId || DEFAULT_SERVER_ID);
+    if (!map) return [];
+    return Array.from(map.values()).sort((a, b) => b.bannedAt - a.bannedAt);
+  }
+
+  async addBan(ip, opts) {
+    return this.addServerBan(DEFAULT_SERVER_ID, ip, opts);
+  }
+
+  async removeBan(ip) {
+    return this.removeServerBan(DEFAULT_SERVER_ID, ip);
+  }
+
   getBan(ip) {
-    return this.bans.get(ip) || null;
+    return this.getServerBan(DEFAULT_SERVER_ID, ip);
   }
 
   listBans() {
-    return Array.from(this.bans.values()).sort((a, b) => b.bannedAt - a.bannedAt);
+    return this.listServerBans(DEFAULT_SERVER_ID);
   }
 
   serializeAccount(account) {

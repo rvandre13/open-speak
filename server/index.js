@@ -6,7 +6,13 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
 import { RoomManager } from './roomManager.js';
-import { UserStore, canMoveOrModerate, resolvePermissions, VALID_ROLES } from './userStore.js';
+import {
+  UserStore,
+  DEFAULT_SERVER_ID,
+  canMoveOrModerate,
+  resolvePermissions,
+  VALID_ROLES
+} from './userStore.js';
 import { TtsService, NEURAL_VOICES } from './ttsService.js';
 import { MediaStore } from './mediaStore.js';
 
@@ -89,6 +95,24 @@ function hasActorPermission(actor, permKey) {
   return false;
 }
 
+function extractInviteCode(raw) {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  try {
+    if (/^(https?|openspeak):\/\//i.test(trimmed)) {
+      const parsed = new URL(trimmed);
+      const q = parsed.searchParams.get('convite') || parsed.searchParams.get('invite');
+      if (q) return q.trim();
+      const segs = parsed.pathname.split('/').filter(Boolean);
+      if (segs.length >= 2 && /^(invite|convite)$/i.test(segs[0])) {
+        return segs[1].trim();
+      }
+    }
+  } catch {}
+  return trimmed.replace(/^.*(?:convite|invite)=/i, '').split(/[&#\s]/)[0].trim();
+}
+
 export function loadConfig(configPath = DEFAULT_CONFIG_PATH) {
   let fileConfig = {};
   if (fs.existsSync(configPath)) {
@@ -150,7 +174,8 @@ export function createOpenSpeakServer(overrides = {}) {
     sessionSecret: config.sessionSecret,
     adminToken: config.adminToken,
     inviteCode: config.inviteCode,
-    bootstrapAdmin: config.bootstrapAdmin
+    bootstrapAdmin: config.bootstrapAdmin,
+    defaultServerName: config.serverName
   });
   const ttsService = new TtsService();
   const mediaDirPath =
@@ -178,7 +203,7 @@ export function createOpenSpeakServer(overrides = {}) {
     }
 
     if (reqUrl.pathname === '/api/health') {
-      const state = roomManager.getPublicState();
+      const state = roomManager.getPublicState(DEFAULT_SERVER_ID);
       sendHttpJson(res, 200, {
         status: 'ok',
         app: 'Open Speak',
@@ -186,8 +211,30 @@ export function createOpenSpeakServer(overrides = {}) {
         authRequired: true,
         requireInviteCode: Boolean(config.inviteCode),
         storageType: userStore.storageType,
-        users: state.totalUsers,
-        channels: state.channels.length
+        users: roomManager.users.size,
+        channels: state.channels.length,
+        servers: userStore.servers.size
+      });
+      return;
+    }
+
+    if (reqUrl.pathname.startsWith('/api/invites/') && req.method === 'GET') {
+      const code = decodeURIComponent(reqUrl.pathname.slice('/api/invites/'.length)).trim();
+      const srv = userStore.getServerByInvite(code);
+      if (!srv) {
+        sendHttpJson(res, 404, { ok: false, code: 'INVALID_INVITE', error: 'Convite não encontrado.' });
+        return;
+      }
+      sendHttpJson(res, 200, {
+        ok: true,
+        server: {
+          id: srv.id,
+          name: srv.name,
+          icon: srv.icon || '',
+          inviteCode: srv.inviteCode,
+          memberCount: userStore.memberships.get(srv.id)?.size || 0,
+          onlineCount: roomManager.getServerOnlineCount(srv.id)
+        }
       });
       return;
     }
@@ -502,10 +549,13 @@ export function createOpenSpeakServer(overrides = {}) {
 
   const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 64 * 1024 });
 
-  function broadcastAll(payload, excludeUserId = null) {
+  function broadcastServer(serverId, payload, excludeUserId = null) {
+    const sid = serverId || DEFAULT_SERVER_ID;
     const serialized = JSON.stringify(payload);
-    for (const [uid, client] of socketsByUserId.entries()) {
-      if (uid !== excludeUserId && client.readyState === WebSocket.OPEN) {
+    for (const uid of roomManager.getServerUserIds(sid)) {
+      if (uid === excludeUserId) continue;
+      const client = socketsByUserId.get(uid);
+      if (client && client.readyState === WebSocket.OPEN) {
         client.send(serialized);
       }
     }
@@ -522,8 +572,95 @@ export function createOpenSpeakServer(overrides = {}) {
     }
   }
 
-  function broadcastState() {
-    broadcastAll({ type: 'state', state: roomManager.getPublicState() });
+  function broadcastState(serverId = DEFAULT_SERVER_ID) {
+    const sid = serverId || DEFAULT_SERVER_ID;
+    broadcastServer(sid, { type: 'state', state: roomManager.getPublicState(sid) });
+  }
+
+  function switchUserToServer(ws, uid, username, clientIp, targetServerId, { channelId = null, password = '', notice = '' } = {}) {
+    const srv = userStore.getServer(targetServerId);
+    if (!srv) {
+      sendJson(ws, { type: 'error', code: 'SERVER_NOT_FOUND', message: 'Servidor não encontrado.' });
+      return false;
+    }
+    const srvBan = userStore.getServerBan(targetServerId, clientIp);
+    if (srvBan) {
+      sendJson(ws, {
+        type: 'error',
+        code: 'BANNED_FROM_SERVER',
+        message: `Você está banido de "${srv.name}": ${srvBan.reason}`
+      });
+      return false;
+    }
+    const member = userStore.getServerMember(targetServerId, username);
+    if (!member) {
+      sendJson(ws, {
+        type: 'error',
+        code: 'NOT_A_MEMBER',
+        message: 'Você não faz parte deste servidor. Use um link de convite para entrar.'
+      });
+      return false;
+    }
+
+    roomManager.ensureServer(targetServerId);
+    const sw = roomManager.switchServer(uid, targetServerId, {
+      role: member.role,
+      permissions: member.permissions,
+      channelId,
+      password
+    });
+    if (!sw.ok) {
+      sendJson(ws, { type: 'error', code: sw.code, message: sw.error });
+      return false;
+    }
+
+    if (sw.previousChannelId && sw.previousChannelId !== sw.channelId) {
+      broadcastChannel(
+        sw.previousChannelId,
+        { type: 'peer-left', channelId: sw.previousChannelId, userId: uid, nickname: sw.user.nickname },
+        uid
+      );
+    }
+    broadcastChannel(
+      sw.channelId,
+      { type: 'peer-joined', channelId: sw.channelId, user: sw.user },
+      uid
+    );
+
+    if (sw.previousServerId && sw.previousServerId !== targetServerId) {
+      broadcastState(sw.previousServerId);
+    }
+    broadcastState(targetServerId);
+
+    const userServers = userStore.getUserServers(username);
+    const activeSrvInfo = userServers.find((s) => s.id === targetServerId) || {
+      id: srv.id,
+      name: srv.name,
+      icon: srv.icon || '',
+      inviteCode: srv.inviteCode,
+      isMain: srv.id === DEFAULT_SERVER_ID,
+      isOwner: srv.ownerUsername.toLowerCase() === username.toLowerCase(),
+      role: member.role,
+      permissions: member.permissions
+    };
+
+    sendJson(ws, {
+      type: 'server-switched',
+      activeServerId: targetServerId,
+      activeServer: activeSrvInfo,
+      serverName: srv.name,
+      role: member.role,
+      permissions: member.permissions,
+      currentChannelId: sw.channelId,
+      channelName: sw.channelName,
+      peers: sw.peers,
+      messages: sw.messages,
+      passwordRequiredChannel: sw.passwordRequiredChannel,
+      state: roomManager.getPublicState(targetServerId),
+      servers: userServers,
+      notice
+    });
+    return true;
   }
 
   wss.on('connection', (ws, req) => {
@@ -579,33 +716,83 @@ export function createOpenSpeakServer(overrides = {}) {
             return;
           }
 
+          let activeServerId = DEFAULT_SERVER_ID;
+          let inviteNotice = '';
+
+          const rawInvite = extractInviteCode(msg.inviteCode || '');
+          if (rawInvite) {
+            const joinSrv = await userStore.joinServerByInvite(account.username, rawInvite);
+            if (joinSrv.ok && !userStore.getServerBan(joinSrv.server.id, clientIp)) {
+              activeServerId = joinSrv.server.id;
+              if (!joinSrv.alreadyMember) {
+                inviteNotice = `Você entrou no servidor "${joinSrv.server.name}"!`;
+              }
+            }
+          } else if (typeof msg.serverId === 'string' && msg.serverId.trim()) {
+            const reqSrvId = msg.serverId.trim();
+            if (
+              userStore.getServerMember(reqSrvId, account.username) &&
+              !userStore.getServerBan(reqSrvId, clientIp)
+            ) {
+              activeServerId = reqSrvId;
+            }
+          }
+
+          const member =
+            userStore.getServerMember(activeServerId, account.username) ||
+            userStore.getServerMember(DEFAULT_SERVER_ID, account.username) || {
+              role: account.role,
+              permissions: account.permissions
+            };
+
+          const activeSrv = userStore.getServer(activeServerId) || userStore.getServer(DEFAULT_SERVER_ID);
+          roomManager.ensureServer(activeServerId);
+
           userId = crypto.randomBytes(6).toString('hex');
           socketsByUserId.set(userId, ws);
 
           const joined = roomManager.addUser(userId, account.username, {
             ip: clientIp,
+            serverId: activeServerId,
             username: account.username,
-            role: account.role,
-            permissions: account.permissions,
+            role: member.role,
+            permissions: member.permissions,
             channelId: typeof msg.channelId === 'string' ? msg.channelId : null,
             password: typeof msg.password === 'string' ? msg.password : ''
           });
+
+          const userServers = userStore.getUserServers(account.username);
+          const activeSrvInfo = userServers.find((s) => s.id === activeServerId) || {
+            id: activeSrv.id,
+            name: activeSrv.name,
+            icon: activeSrv.icon || '',
+            inviteCode: activeSrv.inviteCode,
+            isMain: activeSrv.id === DEFAULT_SERVER_ID,
+            isOwner: activeSrv.ownerUsername.toLowerCase() === account.username.toLowerCase(),
+            role: member.role,
+            permissions: member.permissions
+          };
 
           sendJson(ws, {
             type: 'welcome',
             userId,
             username: account.username,
-            role: account.role,
-            permissions: account.permissions,
+            role: member.role,
+            permissions: member.permissions,
+            isGlobalAdmin: account.role === 'admin',
             createdAt: account.createdAt,
             storageType: userStore.storageType,
-            serverName: config.serverName,
+            activeServerId,
+            activeServer: activeSrvInfo,
+            servers: userServers,
+            serverName: activeSrv.name,
             iceServers: config.iceServers,
             currentChannelId: joined.channelId,
             peers: joined.peers,
             messages: joined.messages,
             passwordRequiredChannel: joined.passwordRequiredChannel,
-            state: roomManager.getPublicState()
+            notice: inviteNotice,
+            state: roomManager.getPublicState(activeServerId)
           });
 
           broadcastChannel(
@@ -613,7 +800,7 @@ export function createOpenSpeakServer(overrides = {}) {
             { type: 'peer-joined', channelId: joined.channelId, user: joined.user },
             userId
           );
-          broadcastState();
+          broadcastState(activeServerId);
         }
         return;
       }
@@ -624,7 +811,181 @@ export function createOpenSpeakServer(overrides = {}) {
       }
 
       switch (msg.type) {
+        case 'create-server': {
+          const actor = roomManager.getUser(userId);
+          if (!actor) return;
+          const res = await userStore.createServer({
+            name: msg.name,
+            ownerUsername: actor.username,
+            icon: msg.icon || ''
+          });
+          if (!res.ok) {
+            sendJson(ws, { type: 'error', code: res.code, message: res.error });
+            return;
+          }
+          roomManager.ensureServer(res.server.id);
+          switchUserToServer(ws, userId, actor.username, clientIp, res.server.id, {
+            notice: `Servidor "${res.server.name}" criado! Você é o Admin dele.`
+          });
+          break;
+        }
+
+        case 'join-server': {
+          const actor = roomManager.getUser(userId);
+          if (!actor) return;
+          const code = extractInviteCode(msg.inviteCode || '');
+          if (!code) {
+            sendJson(ws, { type: 'error', code: 'INVALID_INVITE', message: 'Informe um link ou código de convite válido.' });
+            return;
+          }
+          const targetSrv = userStore.getServerByInvite(code);
+          if (!targetSrv) {
+            sendJson(ws, { type: 'error', code: 'INVALID_INVITE', message: 'Convite não encontrado.' });
+            return;
+          }
+          const srvBan = userStore.getServerBan(targetSrv.id, clientIp);
+          if (srvBan) {
+            sendJson(ws, {
+              type: 'error',
+              code: 'BANNED_FROM_SERVER',
+              message: `Você está banido de "${targetSrv.name}": ${srvBan.reason}`
+            });
+            return;
+          }
+          const res = await userStore.joinServerByInvite(actor.username, code);
+          if (!res.ok) {
+            sendJson(ws, { type: 'error', code: res.code, message: res.error });
+            return;
+          }
+          switchUserToServer(ws, userId, actor.username, clientIp, res.server.id, {
+            notice: res.alreadyMember
+              ? `Você voltou para "${res.server.name}".`
+              : `Bem-vindo ao servidor "${res.server.name}"!`
+          });
+          break;
+        }
+
+        case 'switch-server': {
+          const actor = roomManager.getUser(userId);
+          if (!actor) return;
+          const targetServerId = typeof msg.serverId === 'string' ? msg.serverId.trim() : '';
+          if (!targetServerId || targetServerId === actor.serverId) return;
+          switchUserToServer(ws, userId, actor.username, clientIp, targetServerId, {
+            channelId: typeof msg.channelId === 'string' ? msg.channelId : null
+          });
+          break;
+        }
+
+        case 'leave-server': {
+          const actor = roomManager.getUser(userId);
+          if (!actor) return;
+          const targetServerId = typeof msg.serverId === 'string' ? msg.serverId.trim() : actor.serverId;
+          const res = await userStore.leaveServer(actor.username, targetServerId);
+          if (!res.ok) {
+            sendJson(ws, { type: 'error', code: res.code, message: res.error });
+            return;
+          }
+          if (actor.serverId === targetServerId) {
+            switchUserToServer(ws, userId, actor.username, clientIp, DEFAULT_SERVER_ID, {
+              notice: 'Você saiu do servidor.'
+            });
+          } else {
+            sendJson(ws, { type: 'servers-list', servers: userStore.getUserServers(actor.username) });
+          }
+          break;
+        }
+
+        case 'delete-server': {
+          const actor = roomManager.getUser(userId);
+          if (!actor) return;
+          const targetServerId = typeof msg.serverId === 'string' ? msg.serverId.trim() : actor.serverId;
+          const srv = userStore.getServer(targetServerId);
+          if (!srv) {
+            sendJson(ws, { type: 'error', code: 'SERVER_NOT_FOUND', message: 'Servidor não encontrado.' });
+            return;
+          }
+          const globalAcc = userStore.getAccount(actor.username);
+          const isOwner = srv.ownerUsername.toLowerCase() === actor.username.toLowerCase();
+          if (!isOwner && globalAcc?.role !== 'admin') {
+            sendJson(ws, {
+              type: 'error',
+              code: 'FORBIDDEN',
+              message: 'Apenas o dono do servidor pode excluí-lo.'
+            });
+            return;
+          }
+          const affectedIds = roomManager.getServerUserIds(targetServerId);
+          const srvName = srv.name;
+          const delRes = await userStore.deleteServer(targetServerId);
+          if (!delRes.ok) {
+            sendJson(ws, { type: 'error', code: delRes.code, message: delRes.error });
+            return;
+          }
+          roomManager.removeServer(targetServerId);
+          for (const uid of affectedIds) {
+            const u = roomManager.getUser(uid);
+            const sock = socketsByUserId.get(uid);
+            if (u && sock) {
+              switchUserToServer(sock, uid, u.username, roomManager.getUserIp(uid) || 'unknown', DEFAULT_SERVER_ID, {
+                notice: `O servidor "${srvName}" foi excluído por ${actor.nickname}.`
+              });
+            }
+          }
+          break;
+        }
+
+        case 'rename-server': {
+          const actor = roomManager.getUser(userId);
+          if (!actor) return;
+          const targetServerId = typeof msg.serverId === 'string' ? msg.serverId.trim() : actor.serverId;
+          const member = userStore.getServerMember(targetServerId, actor.username);
+          if (!member || member.role !== 'admin') {
+            sendJson(ws, { type: 'error', code: 'FORBIDDEN', message: 'Apenas Admins podem renomear o servidor.' });
+            return;
+          }
+          const res = await userStore.renameServer(targetServerId, msg.name);
+          if (!res.ok) {
+            sendJson(ws, { type: 'error', code: res.code, message: res.error });
+            return;
+          }
+          for (const uid of roomManager.getServerUserIds(targetServerId)) {
+            const u = roomManager.getUser(uid);
+            const sock = socketsByUserId.get(uid);
+            if (u && sock) {
+              sendJson(sock, {
+                type: 'servers-list',
+                activeServerName: res.server.name,
+                servers: userStore.getUserServers(u.username)
+              });
+            }
+          }
+          break;
+        }
+
+        case 'regenerate-invite': {
+          const actor = roomManager.getUser(userId);
+          if (!actor) return;
+          const targetServerId = typeof msg.serverId === 'string' ? msg.serverId.trim() : actor.serverId;
+          const member = userStore.getServerMember(targetServerId, actor.username);
+          if (!member || member.role !== 'admin') {
+            sendJson(ws, { type: 'error', code: 'FORBIDDEN', message: 'Apenas Admins podem renovar o convite.' });
+            return;
+          }
+          const res = await userStore.regenerateInviteCode(targetServerId);
+          if (!res.ok) {
+            sendJson(ws, { type: 'error', code: res.code, message: res.error });
+            return;
+          }
+          sendJson(ws, {
+            type: 'servers-list',
+            servers: userStore.getUserServers(actor.username),
+            notice: 'Novo link de convite gerado!'
+          });
+          break;
+        }
+
         case 'join-channel': {
+          const actor = roomManager.getUser(userId);
           const result = roomManager.joinChannel(userId, msg.channelId, msg.password);
           if (!result.ok) {
             sendJson(ws, { type: 'error', code: result.code, message: result.error, channelId: msg.channelId });
@@ -645,7 +1006,7 @@ export function createOpenSpeakServer(overrides = {}) {
             );
           }
 
-          broadcastState();
+          broadcastState(actor?.serverId || DEFAULT_SERVER_ID);
           sendJson(ws, {
             type: 'channel-joined',
             channelId: result.channelId,
@@ -658,12 +1019,14 @@ export function createOpenSpeakServer(overrides = {}) {
 
         case 'create-channel': {
           const actor = roomManager.getUser(userId);
+          const sid = actor?.serverId || DEFAULT_SERVER_ID;
           const wantsPermanent = Boolean(msg.permanent);
           const canManageChannels = hasActorPermission(actor, 'manageChannels');
           const permanent = wantsPermanent && canManageChannels;
           const parentId = typeof msg.parentId === 'string' && msg.parentId.trim() ? msg.parentId.trim() : null;
 
           const created = roomManager.createChannel({
+            serverId: sid,
             name: msg.name,
             description: msg.description,
             password: msg.password,
@@ -681,7 +1044,7 @@ export function createOpenSpeakServer(overrides = {}) {
             await userStore.saveChannel(created.rawChannel);
           }
 
-          broadcastState();
+          broadcastState(sid);
 
           if (msg.autoJoin !== false) {
             const joinRes = roomManager.joinChannel(userId, created.channel.id, msg.password);
@@ -692,7 +1055,7 @@ export function createOpenSpeakServer(overrides = {}) {
                 { type: 'peer-left', channelId: joinRes.previousChannelId, userId, nickname: creatorUser?.nickname || '' },
                 userId
               );
-              broadcastState();
+              broadcastState(sid);
               sendJson(ws, {
                 type: 'channel-joined',
                 channelId: joinRes.channelId,
@@ -710,19 +1073,20 @@ export function createOpenSpeakServer(overrides = {}) {
           const updated = roomManager.updateUserState(userId, msg);
           if (!updated || !prev) return;
 
+          const sid = updated.serverId || DEFAULT_SERVER_ID;
           const onlySpeakingChanged =
             prev.muted === updated.muted &&
             prev.deafened === updated.deafened &&
             prev.speaking !== updated.speaking;
 
           if (onlySpeakingChanged) {
-            broadcastAll({
+            broadcastServer(sid, {
               type: 'speaking',
               userId,
               speaking: updated.speaking
             });
           } else {
-            broadcastState();
+            broadcastState(sid);
           }
           break;
         }
@@ -782,8 +1146,9 @@ export function createOpenSpeakServer(overrides = {}) {
             return;
           }
           const currentUser = roomManager.getUser(userId);
+          const sid = currentUser?.serverId || DEFAULT_SERVER_ID;
           if (currentUser?.username) {
-            await userStore.setRole(currentUser.username, 'admin');
+            await userStore.setMemberRole(sid, currentUser.username, 'admin');
           }
           const adminPerms = resolvePermissions('admin');
           const promoted = roomManager.setUserRole(userId, 'admin', adminPerms);
@@ -793,7 +1158,7 @@ export function createOpenSpeakServer(overrides = {}) {
             role: promoted?.role || 'admin',
             permissions: adminPerms
           });
-          broadcastState();
+          broadcastState(sid);
           break;
         }
 
@@ -829,6 +1194,7 @@ export function createOpenSpeakServer(overrides = {}) {
           }
 
           const action = msg.action;
+          const sid = actor.serverId || DEFAULT_SERVER_ID;
 
           // Ações de moderação com permissões configuráveis + hierarquia estrita (mod NUNCA atua sobre admin ou outro mod)
           if (action === 'move') {
@@ -843,8 +1209,8 @@ export function createOpenSpeakServer(overrides = {}) {
             const targetId = msg.targetUserId;
             const targetChannelId = msg.targetChannelId;
             const targetUser = roomManager.getUser(targetId);
-            if (!targetUser) {
-              sendJson(ws, { type: 'error', code: 'USER_NOT_FOUND', message: 'Usuário não encontrado.' });
+            if (!targetUser || targetUser.serverId !== sid) {
+              sendJson(ws, { type: 'error', code: 'USER_NOT_FOUND', message: 'Usuário não encontrado neste servidor.' });
               return;
             }
             if (!canMoveOrModerate(actor.role, targetUser.role)) {
@@ -872,7 +1238,7 @@ export function createOpenSpeakServer(overrides = {}) {
                 { type: 'peer-joined', channelId: moveRes.channelId, user: movedUser },
                 targetId
               );
-              broadcastState();
+              broadcastState(sid);
               const targetWs = socketsByUserId.get(targetId);
               if (targetWs) {
                 sendJson(targetWs, {
@@ -899,8 +1265,8 @@ export function createOpenSpeakServer(overrides = {}) {
             }
             const targetId = msg.targetUserId;
             const targetUser = roomManager.getUser(targetId);
-            if (!targetUser) {
-              sendJson(ws, { type: 'error', code: 'USER_NOT_FOUND', message: 'Usuário não encontrado.' });
+            if (!targetUser || targetUser.serverId !== sid) {
+              sendJson(ws, { type: 'error', code: 'USER_NOT_FOUND', message: 'Usuário não encontrado neste servidor.' });
               return;
             }
             if (!canMoveOrModerate(actor.role, targetUser.role)) {
@@ -921,7 +1287,7 @@ export function createOpenSpeakServer(overrides = {}) {
                 by: actor.nickname
               });
             }
-            broadcastState();
+            broadcastState(sid);
             break;
           }
 
@@ -941,8 +1307,8 @@ export function createOpenSpeakServer(overrides = {}) {
             }
             const targetWs = socketsByUserId.get(targetId);
             const targetUser = roomManager.getUser(targetId);
-            if (!targetWs || !targetUser) {
-              sendJson(ws, { type: 'error', code: 'USER_NOT_FOUND', message: 'Usuário não encontrado.' });
+            if (!targetWs || !targetUser || targetUser.serverId !== sid) {
+              sendJson(ws, { type: 'error', code: 'USER_NOT_FOUND', message: 'Usuário não encontrado neste servidor.' });
               return;
             }
             if (!canMoveOrModerate(actor.role, targetUser.role)) {
@@ -958,8 +1324,14 @@ export function createOpenSpeakServer(overrides = {}) {
                 ? msg.reason.trim().slice(0, 120)
                 : 'Removido da sala.';
 
-            sendJson(targetWs, { type: 'kicked', reason, by: actor.nickname });
-            targetWs.close(4001, 'Kicked');
+            if (sid === DEFAULT_SERVER_ID) {
+              sendJson(targetWs, { type: 'kicked', reason, by: actor.nickname });
+              targetWs.close(4001, 'Kicked');
+            } else {
+              switchUserToServer(targetWs, targetId, targetUser.username, roomManager.getUserIp(targetId) || 'unknown', DEFAULT_SERVER_ID, {
+                notice: `Você foi kickado do servidor por ${actor.nickname}: ${reason}`
+              });
+            }
             break;
           }
 
@@ -979,8 +1351,8 @@ export function createOpenSpeakServer(overrides = {}) {
             }
             const targetUser = roomManager.getUser(targetId);
             const targetIp = roomManager.getUserIp(targetId);
-            if (!targetUser || !targetIp) {
-              sendJson(ws, { type: 'error', code: 'USER_NOT_FOUND', message: 'Usuário não encontrado.' });
+            if (!targetUser || !targetIp || targetUser.serverId !== sid) {
+              sendJson(ws, { type: 'error', code: 'USER_NOT_FOUND', message: 'Usuário não encontrado neste servidor.' });
               return;
             }
             if (!canMoveOrModerate(actor.role, targetUser.role)) {
@@ -996,20 +1368,29 @@ export function createOpenSpeakServer(overrides = {}) {
                 ? msg.reason.trim().slice(0, 120)
                 : 'Banido por um administrador.';
 
-            await userStore.addBan(targetIp, {
+            await userStore.addServerBan(sid, targetIp, {
               nickname: targetUser.nickname,
               reason,
               by: actor.nickname
             });
 
-            for (const [uid, sock] of socketsByUserId.entries()) {
+            for (const uid of roomManager.getServerUserIds(sid)) {
               if (uid === userId) continue;
               if (roomManager.getUserIp(uid) === targetIp) {
-                sendJson(sock, { type: 'banned', reason, by: actor.nickname });
-                sock.close(4003, 'Banned by admin');
+                const sock = socketsByUserId.get(uid);
+                const u = roomManager.getUser(uid);
+                if (!sock || !u) continue;
+                if (sid === DEFAULT_SERVER_ID) {
+                  sendJson(sock, { type: 'banned', reason, by: actor.nickname });
+                  sock.close(4003, 'Banned by admin');
+                } else {
+                  switchUserToServer(sock, uid, u.username, targetIp, DEFAULT_SERVER_ID, {
+                    notice: `Você foi banido do servidor por ${actor.nickname}: ${reason}`
+                  });
+                }
               }
             }
-            sendJson(ws, { type: 'bans-list', bans: userStore.listBans() });
+            sendJson(ws, { type: 'bans-list', bans: userStore.listServerBans(sid) });
             break;
           }
 
@@ -1018,7 +1399,7 @@ export function createOpenSpeakServer(overrides = {}) {
               sendJson(ws, { type: 'error', code: 'FORBIDDEN', message: 'Sem permissão para ver banimentos.' });
               return;
             }
-            sendJson(ws, { type: 'bans-list', bans: userStore.listBans() });
+            sendJson(ws, { type: 'bans-list', bans: userStore.listServerBans(sid) });
             break;
           }
 
@@ -1028,8 +1409,8 @@ export function createOpenSpeakServer(overrides = {}) {
               return;
             }
             const ip = typeof msg.ip === 'string' ? msg.ip.trim() : '';
-            await userStore.removeBan(ip);
-            sendJson(ws, { type: 'bans-list', bans: userStore.listBans() });
+            await userStore.removeServerBan(sid, ip);
+            sendJson(ws, { type: 'bans-list', bans: userStore.listServerBans(sid) });
             break;
           }
 
@@ -1043,6 +1424,7 @@ export function createOpenSpeakServer(overrides = {}) {
               return;
             }
             const created = roomManager.createCategory({
+              serverId: sid,
               name: msg.name,
               description: msg.description,
               createdBy: userId
@@ -1054,7 +1436,7 @@ export function createOpenSpeakServer(overrides = {}) {
             if (created.rawChannel) {
               await userStore.saveChannel(created.rawChannel);
             }
-            broadcastState();
+            broadcastState(sid);
             break;
           }
 
@@ -1065,6 +1447,11 @@ export function createOpenSpeakServer(overrides = {}) {
                 code: 'FORBIDDEN',
                 message: 'Você não tem permissão para renomear salas ou categorias.'
               });
+              return;
+            }
+            const targetCh = roomManager.channels.get(msg.targetChannelId);
+            if (!targetCh || targetCh.serverId !== sid) {
+              sendJson(ws, { type: 'error', code: 'CHANNEL_NOT_FOUND', message: 'Canal não encontrado neste servidor.' });
               return;
             }
             const res = roomManager.renameChannel(msg.targetChannelId, {
@@ -1078,7 +1465,7 @@ export function createOpenSpeakServer(overrides = {}) {
             if (res.rawChannel?.permanent) {
               await userStore.saveChannel(res.rawChannel);
             }
-            broadcastState();
+            broadcastState(sid);
             break;
           }
 
@@ -1091,6 +1478,11 @@ export function createOpenSpeakServer(overrides = {}) {
               });
               return;
             }
+            const targetCh = roomManager.channels.get(msg.targetChannelId);
+            if (!targetCh || targetCh.serverId !== sid) {
+              sendJson(ws, { type: 'error', code: 'CHANNEL_NOT_FOUND', message: 'Canal não encontrado neste servidor.' });
+              return;
+            }
             const parentId = typeof msg.parentId === 'string' && msg.parentId.trim() ? msg.parentId.trim() : null;
             const res = roomManager.moveChannelToCategory(msg.targetChannelId, parentId);
             if (!res.ok) {
@@ -1100,15 +1492,15 @@ export function createOpenSpeakServer(overrides = {}) {
             if (res.rawChannel?.permanent) {
               await userStore.saveChannel(res.rawChannel);
             }
-            broadcastState();
+            broadcastState(sid);
             break;
           }
 
           if (action === 'delete-channel') {
             const targetChannelId = msg.targetChannelId;
             const targetChannel = roomManager.channels.get(targetChannelId);
-            if (!targetChannel) {
-              sendJson(ws, { type: 'error', code: 'CHANNEL_NOT_FOUND', message: 'Canal não encontrado.' });
+            if (!targetChannel || targetChannel.serverId !== sid) {
+              sendJson(ws, { type: 'error', code: 'CHANNEL_NOT_FOUND', message: 'Canal não encontrado neste servidor.' });
               return;
             }
             const needsManage = targetChannel.permanent || targetChannel.isCategory;
@@ -1138,7 +1530,7 @@ export function createOpenSpeakServer(overrides = {}) {
                 await userStore.saveChannel(child);
               }
             }
-            broadcastState();
+            broadcastState(sid);
             const fallbackChannel = roomManager.channels.get(delRes.fallbackChannelId);
             for (const movedId of delRes.movedUserIds) {
               const movedUser = roomManager.getUser(movedId);
@@ -1164,7 +1556,7 @@ export function createOpenSpeakServer(overrides = {}) {
             break;
           }
 
-          // Ações EXCLUSIVAS de Administrador (Mod nunca tem acesso!)
+          // Ações EXCLUSIVAS de Administrador deste servidor (Mod nunca tem acesso!)
           if (actor.role !== 'admin') {
             sendJson(ws, {
               type: 'error',
@@ -1184,7 +1576,7 @@ export function createOpenSpeakServer(overrides = {}) {
             let targetUsername = typeof msg.username === 'string' ? msg.username.trim() : '';
             if (!targetUsername && msg.targetUserId) {
               const onlineTarget = roomManager.getUser(msg.targetUserId);
-              if (onlineTarget) targetUsername = onlineTarget.username;
+              if (onlineTarget && onlineTarget.serverId === sid) targetUsername = onlineTarget.username;
             }
             if (!targetUsername) {
               sendJson(ws, { type: 'error', code: 'USER_NOT_FOUND', message: 'Usuário não encontrado.' });
@@ -1199,14 +1591,14 @@ export function createOpenSpeakServer(overrides = {}) {
               return;
             }
 
-            const storeRes = await userStore.setRole(targetUsername, nextRole);
+            const storeRes = await userStore.setMemberRole(sid, targetUsername, nextRole);
             if (!storeRes.ok) {
               sendJson(ws, { type: 'error', code: storeRes.code, message: storeRes.error });
               return;
             }
 
             const nextPerms = storeRes.account.permissions;
-            const onlineMatches = roomManager.findUsersByUsername(targetUsername);
+            const onlineMatches = roomManager.findUsersByUsername(targetUsername, sid);
             for (const u of onlineMatches) {
               roomManager.setUserRole(u.id, nextRole, nextPerms);
               const targetWs = socketsByUserId.get(u.id);
@@ -1221,25 +1613,26 @@ export function createOpenSpeakServer(overrides = {}) {
               }
             }
 
-            broadcastState();
+            broadcastState(sid);
             sendJson(ws, {
               type: 'accounts-list',
+              serverId: sid,
               storageType: userStore.storageType,
-              accounts: userStore.listAccounts()
+              accounts: sid === DEFAULT_SERVER_ID ? userStore.listAccounts() : userStore.listServerMembers(sid)
             });
             break;
           }
 
           if (action === 'set-permissions') {
             const targetUsername = typeof msg.username === 'string' ? msg.username.trim() : '';
-            const storeRes = await userStore.setPermissions(targetUsername, msg.permissions);
+            const storeRes = await userStore.setMemberPermissions(sid, targetUsername, msg.permissions);
             if (!storeRes.ok) {
               sendJson(ws, { type: 'error', code: storeRes.code, message: storeRes.error });
               return;
             }
 
             const nextPerms = storeRes.account.permissions;
-            const onlineMatches = roomManager.findUsersByUsername(targetUsername);
+            const onlineMatches = roomManager.findUsersByUsername(targetUsername, sid);
             for (const u of onlineMatches) {
               roomManager.setUserPermissions(u.id, nextPerms);
               const targetWs = socketsByUserId.get(u.id);
@@ -1255,11 +1648,12 @@ export function createOpenSpeakServer(overrides = {}) {
               }
             }
 
-            broadcastState();
+            broadcastState(sid);
             sendJson(ws, {
               type: 'accounts-list',
+              serverId: sid,
               storageType: userStore.storageType,
-              accounts: userStore.listAccounts(),
+              accounts: sid === DEFAULT_SERVER_ID ? userStore.listAccounts() : userStore.listServerMembers(sid),
               notice: `Permissões de ${storeRes.account.username} atualizadas!`
             });
             break;
@@ -1268,10 +1662,22 @@ export function createOpenSpeakServer(overrides = {}) {
           if (action === 'list-accounts') {
             sendJson(ws, {
               type: 'accounts-list',
+              serverId: sid,
               storageType: userStore.storageType,
-              accounts: userStore.listAccounts()
+              accounts: sid === DEFAULT_SERVER_ID ? userStore.listAccounts() : userStore.listServerMembers(sid)
             });
             break;
+          }
+
+          // Ações globais de banco de contas (apenas Admin global no servidor principal)
+          const actorGlobalAcc = userStore.getAccount(actor.username);
+          if (sid !== DEFAULT_SERVER_ID || actorGlobalAcc?.role !== 'admin') {
+            sendJson(ws, {
+              type: 'error',
+              code: 'FORBIDDEN',
+              message: 'Esta ação global só está disponível para o Administrador principal.'
+            });
+            return;
           }
 
           if (action === 'create-account') {
@@ -1363,7 +1769,7 @@ export function createOpenSpeakServer(overrides = {}) {
           userId,
           nickname: removed.user.nickname
         });
-        broadcastState();
+        broadcastState(removed.serverId);
       }
     });
   });

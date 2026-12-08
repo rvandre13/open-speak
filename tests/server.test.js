@@ -492,3 +492,81 @@ test('Open Speak: categorias em árvore, permissões granulares de moderador e m
   const expiredRes = await fetch(`${url}${uploadJson.media.url}`);
   assert.equal(expiredRes.status, 410);
 });
+
+test('Open Speak v2.0: servidores individuais estilo Discord, convites, isolamento e cargos por servidor', async (t) => {
+  const app = createOpenSpeakServer({
+    port: 0,
+    host: '127.0.0.1',
+    adminToken: 'root-admin-v2',
+    usersFilePath: null
+  });
+  const { port, url } = await app.start();
+  const wsUrl = `ws://127.0.0.1:${port}/ws`;
+
+  t.after(async () => {
+    await app.close();
+  });
+
+  // Dois usuários comuns (nenhum é Admin do servidor principal)
+  const joaoReg = await registerUser(url, { username: 'JoaoCriador', password: '1234' });
+  const mariaReg = await registerUser(url, { username: 'MariaAmiga', password: '1234' });
+  assert.equal(joaoReg.user.role, 'user');
+
+  const joao = await createClient(wsUrl);
+  const maria = await createClient(wsUrl);
+  t.after(async () => {
+    await joao.close();
+    await maria.close();
+  });
+
+  joao.send({ type: 'hello', token: joaoReg.token });
+  const joaoWelcome = await joao.waitFor((m) => m.type === 'welcome');
+  assert.equal(joaoWelcome.activeServerId, 'main');
+  assert.equal(joaoWelcome.role, 'user');
+
+  maria.send({ type: 'hello', token: mariaReg.token });
+  await maria.waitFor((m) => m.type === 'welcome');
+
+  // 1. João cria seu próprio servidor "Clã do CS2" e vira Admin APENAS nele
+  joao.send({ type: 'create-server', name: 'Clã do CS2' });
+  const joaoSwitched = await joao.waitFor((m) => m.type === 'server-switched');
+  assert.equal(joaoSwitched.serverName, 'Clã do CS2');
+  assert.equal(joaoSwitched.role, 'admin');
+  const inviteCode = joaoSwitched.activeServer.inviteCode;
+  assert.ok(inviteCode && inviteCode.length >= 4);
+
+  // 2. Endpoint público de convite (/api/invites/:code) retorna nome e contagem
+  const invRes = await fetch(`${url}/api/invites/${encodeURIComponent(inviteCode)}`);
+  assert.equal(invRes.status, 200);
+  const invJson = await invRes.json();
+  assert.equal(invJson.server.name, 'Clã do CS2');
+  assert.equal(invJson.server.onlineCount, 1);
+
+  // 3. João cria uma categoria e sala permanente dentro do servidor dele
+  joao.send({ type: 'admin-action', action: 'create-category', name: 'Counter-Strike' });
+  const csState = await joao.waitFor(
+    (m) => m.type === 'state' && m.state.channels.some((c) => c.name === 'Counter-Strike' && c.isCategory)
+  );
+  // Maria (no servidor main) NÃO vê a categoria do servidor do João
+  await maria.expectNoMessage((m) => m.type === 'state' && m.state.channels.some((c) => c.name === 'Counter-Strike'), 120);
+
+  // 4. Maria entra no servidor do João usando o link de convite completo
+  maria.send({ type: 'join-server', inviteCode: `${url}/join?convite=${inviteCode}` });
+  const mariaJoined = await maria.waitFor((m) => m.type === 'server-switched' && m.activeServerId === joaoSwitched.activeServerId);
+  assert.equal(mariaJoined.role, 'user');
+  assert.ok(mariaJoined.state.channels.some((c) => c.name === 'Counter-Strike'));
+
+  // 5. João promove Maria a Moderador no servidor dele e depois volta para 'main' (onde João é user comum)
+  joao.send({ type: 'admin-action', action: 'set-role', username: 'MariaAmiga', value: 'mod' });
+  const mariaMod = await maria.waitFor((m) => m.type === 'admin-auth' && m.role === 'mod');
+  assert.equal(mariaMod.role, 'mod');
+
+  joao.send({ type: 'switch-server', serverId: 'main' });
+  const joaoBackMain = await joao.waitFor((m) => m.type === 'server-switched' && m.activeServerId === 'main');
+  assert.equal(joaoBackMain.role, 'user');
+
+  // 6. João exclui o servidor dele -> Maria volta automaticamente para 'main'
+  joao.send({ type: 'delete-server', serverId: joaoSwitched.activeServerId });
+  const mariaReturned = await maria.waitFor((m) => m.type === 'server-switched' && m.activeServerId === 'main');
+  assert.equal(mariaReturned.activeServerId, 'main');
+});

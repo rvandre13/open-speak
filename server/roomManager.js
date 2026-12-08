@@ -49,6 +49,7 @@ export class RoomManager {
       const id = sanitizeText(ch.id, 32, `channel-${idx + 1}`);
       this.channels.set(id, {
         id,
+        serverId: ch.serverId ? String(ch.serverId) : 'main',
         name: sanitizeText(ch.name, MAX_CHANNEL_NAME_LENGTH, `Canal ${idx + 1}`),
         description: sanitizeText(ch.description, MAX_CHANNEL_DESC_LENGTH, ''),
         permanent: ch.permanent !== false,
@@ -64,8 +65,42 @@ export class RoomManager {
     });
 
     this.defaultChannelId =
-      Array.from(this.channels.values()).find((c) => !c.isCategory)?.id ||
+      Array.from(this.channels.values()).find((c) => c.serverId === 'main' && !c.isCategory)?.id ||
       this.channels.keys().next().value;
+  }
+
+  getDefaultChannelId(serverId = 'main') {
+    const sid = serverId || 'main';
+    if (sid === 'main' && this.channels.has(this.defaultChannelId)) {
+      return this.defaultChannelId;
+    }
+    const existing = Array.from(this.channels.values())
+      .filter((c) => c.serverId === sid && !c.isCategory)
+      .sort((a, b) => a.order - b.order || a.createdAt - b.createdAt)[0];
+    if (existing) return existing.id;
+
+    // Cria automaticamente o Lobby permanente padrão do servidor individual
+    const lobbyId = sid === 'main' ? 'lobby' : `lobby-${sid}`;
+    this.channels.set(lobbyId, {
+      id: lobbyId,
+      serverId: sid,
+      name: 'Lobby',
+      description: 'Sala principal',
+      permanent: true,
+      isCategory: false,
+      parentId: null,
+      passwordHash: null,
+      order: 0,
+      createdAt: Date.now(),
+      createdBy: 'system',
+      users: new Set(),
+      messages: []
+    });
+    return lobbyId;
+  }
+
+  ensureServer(serverId) {
+    return this.getDefaultChannelId(serverId);
   }
 
   loadPersistedChannels(records = []) {
@@ -76,16 +111,19 @@ export class RoomManager {
     const rooms = records.filter((r) => r && !r.isCategory);
 
     for (const rec of [...categories, ...rooms]) {
-      const id = sanitizeText(rec.id, 48, '');
+      const id = sanitizeText(rec.id, 64, '');
       const name = sanitizeText(rec.name, MAX_CHANNEL_NAME_LENGTH, '');
       if (!id || !name) continue;
+      const sid = rec.serverId ? String(rec.serverId) : 'main';
+      const parentCand = rec.parentId ? this.channels.get(rec.parentId) : null;
       const parentId =
-        !rec.isCategory && rec.parentId && this.channels.get(rec.parentId)?.isCategory
+        !rec.isCategory && parentCand && parentCand.isCategory && parentCand.serverId === sid
           ? rec.parentId
           : null;
 
       const existing = this.channels.get(id);
       if (existing) {
+        existing.serverId = sid;
         existing.name = name;
         existing.description = sanitizeText(rec.description, MAX_CHANNEL_DESC_LENGTH, existing.description);
         existing.isCategory = Boolean(rec.isCategory);
@@ -95,6 +133,7 @@ export class RoomManager {
       } else {
         this.channels.set(id, {
           id,
+          serverId: sid,
           name,
           description: sanitizeText(rec.description, MAX_CHANNEL_DESC_LENGTH, ''),
           permanent: true,
@@ -114,15 +153,24 @@ export class RoomManager {
   addUser(
     id,
     rawNickname,
-    { ip = 'unknown', role = 'user', permissions = null, username = null, channelId = null, password = '' } = {}
+    {
+      ip = 'unknown',
+      serverId = 'main',
+      role = 'user',
+      permissions = null,
+      username = null,
+      channelId = null,
+      password = ''
+    } = {}
   ) {
+    const sid = serverId || 'main';
     const nickname = sanitizeText(rawNickname, MAX_NICKNAME_LENGTH, `Jogador-${id.slice(0, 4)}`);
-    let targetChannelId = this.defaultChannelId;
+    let targetChannelId = this.getDefaultChannelId(sid);
     let passwordRequiredChannel = null;
 
     if (channelId && this.channels.has(channelId)) {
       const requested = this.channels.get(channelId);
-      if (!requested.isCategory && requested.users.size < this.maxUsersPerChannel) {
+      if (requested.serverId === sid && !requested.isCategory && requested.users.size < this.maxUsersPerChannel) {
         if (!requested.passwordHash || verifyPassword(password, requested.passwordHash)) {
           targetChannelId = channelId;
         } else {
@@ -137,6 +185,7 @@ export class RoomManager {
       username: username || nickname,
       nickname,
       ip,
+      serverId: sid,
       role: validRole,
       permissions: permissions || null,
       channelId: targetChannelId,
@@ -155,10 +204,72 @@ export class RoomManager {
 
     return {
       user: this.serializeUser(user),
+      serverId: sid,
       channelId: user.channelId,
       peers: this.getChannelPeers(user.channelId, id),
       messages: this.getChannelMessages(channel),
       passwordRequiredChannel
+    };
+  }
+
+  switchServer(userId, targetServerId, { role = 'user', permissions = null, channelId = null, password = '' } = {}) {
+    const user = this.users.get(userId);
+    if (!user) {
+      return { ok: false, code: 'USER_NOT_FOUND', error: 'Usuário não conectado.' };
+    }
+
+    const sid = targetServerId || 'main';
+    const previousServerId = user.serverId;
+    const previousChannelId = user.channelId;
+    const prevChannel = this.channels.get(previousChannelId);
+    let removedChannelId = null;
+
+    if (prevChannel) {
+      prevChannel.users.delete(userId);
+      if (!prevChannel.permanent && prevChannel.users.size === 0) {
+        this.channels.delete(prevChannel.id);
+        removedChannelId = prevChannel.id;
+      }
+    }
+
+    let targetChannelId = this.getDefaultChannelId(sid);
+    let passwordRequiredChannel = null;
+
+    if (channelId && this.channels.has(channelId)) {
+      const requested = this.channels.get(channelId);
+      if (requested.serverId === sid && !requested.isCategory && requested.users.size < this.maxUsersPerChannel) {
+        if (!requested.passwordHash || verifyPassword(password, requested.passwordHash)) {
+          targetChannelId = channelId;
+        } else {
+          passwordRequiredChannel = this.serializeChannel(requested);
+        }
+      }
+    }
+
+    user.serverId = sid;
+    user.role = role === 'admin' || role === 'mod' ? role : 'user';
+    user.permissions = permissions || null;
+    user.serverMuted = false;
+    user.speaking = false;
+    user.channelId = targetChannelId;
+
+    const targetChannel = this.channels.get(targetChannelId);
+    if (targetChannel) {
+      targetChannel.users.add(userId);
+    }
+
+    return {
+      ok: true,
+      previousServerId,
+      previousChannelId,
+      removedChannelId,
+      serverId: sid,
+      channelId: targetChannelId,
+      channelName: targetChannel?.name || 'Lobby',
+      peers: this.getChannelPeers(targetChannelId, userId),
+      messages: this.getChannelMessages(targetChannel),
+      passwordRequiredChannel,
+      user: this.serializeUser(user)
     };
   }
 
@@ -210,16 +321,18 @@ export class RoomManager {
     this.users.delete(userId);
     return {
       user: this.serializeUser(user),
+      serverId: user.serverId || 'main',
       previousChannelId,
       removedChannelId
     };
   }
 
-  createCategory({ name, description = '', createdBy = null }) {
+  createCategory({ serverId = 'main', name, description = '', createdBy = null }) {
     const cleanName = sanitizeText(name, MAX_CHANNEL_NAME_LENGTH, '');
     if (!cleanName) {
       return { ok: false, code: 'INVALID_CHANNEL_NAME', error: 'Informe um nome válido para a categoria.' };
     }
+    const sid = serverId || 'main';
     const cleanDesc = sanitizeText(description, MAX_CHANNEL_DESC_LENGTH, '');
     const slug =
       cleanName
@@ -233,6 +346,7 @@ export class RoomManager {
     const id = `cat-${slug}-${crypto.randomBytes(3).toString('hex')}`;
     const channel = {
       id,
+      serverId: sid,
       name: cleanName,
       description: cleanDesc,
       permanent: true,
@@ -250,17 +364,26 @@ export class RoomManager {
     return { ok: true, rawChannel: channel, channel: this.serializeChannel(channel) };
   }
 
-  createChannel({ name, description = '', password = '', createdBy = null, permanent = false, parentId = null }) {
+  createChannel({
+    serverId = 'main',
+    name,
+    description = '',
+    password = '',
+    createdBy = null,
+    permanent = false,
+    parentId = null
+  }) {
     const cleanName = sanitizeText(name, MAX_CHANNEL_NAME_LENGTH, '');
     if (!cleanName) {
       return { ok: false, code: 'INVALID_CHANNEL_NAME', error: 'Informe um nome válido para a sala.' };
     }
 
+    const sid = serverId || 'main';
     let validParentId = null;
     if (parentId) {
       const parent = this.channels.get(parentId);
-      if (!parent || !parent.isCategory) {
-        return { ok: false, code: 'INVALID_CATEGORY', error: 'Categoria selecionada não existe.' };
+      if (!parent || !parent.isCategory || parent.serverId !== sid) {
+        return { ok: false, code: 'INVALID_CATEGORY', error: 'Categoria selecionada não existe neste servidor.' };
       }
       validParentId = parent.id;
     }
@@ -280,6 +403,7 @@ export class RoomManager {
     const isPermanent = Boolean(permanent);
     const channel = {
       id,
+      serverId: sid,
       name: cleanName,
       description: cleanDesc,
       permanent: isPermanent,
@@ -323,7 +447,7 @@ export class RoomManager {
     }
     if (parentId) {
       const parent = this.channels.get(parentId);
-      if (!parent || !parent.isCategory) {
+      if (!parent || !parent.isCategory || parent.serverId !== channel.serverId) {
         return { ok: false, code: 'INVALID_CATEGORY', error: 'Categoria inválida.' };
       }
       channel.parentId = parent.id;
@@ -340,7 +464,7 @@ export class RoomManager {
     }
 
     const targetChannel = this.channels.get(targetChannelId);
-    if (!targetChannel) {
+    if (!targetChannel || targetChannel.serverId !== user.serverId) {
       return { ok: false, code: 'CHANNEL_NOT_FOUND', error: 'Canal não encontrado.' };
     }
 
@@ -435,15 +559,42 @@ export class RoomManager {
     return this.serializeUser(user);
   }
 
-  findUsersByUsername(username) {
+  findUsersByUsername(username, serverId = null) {
     const key = String(username || '').toLowerCase();
     const matches = [];
     for (const user of this.users.values()) {
+      if (serverId && user.serverId !== serverId) continue;
       if (String(user.username || user.nickname).toLowerCase() === key) {
         matches.push(this.serializeUser(user));
       }
     }
     return matches;
+  }
+
+  getServerUserIds(serverId = 'main') {
+    const ids = [];
+    for (const user of this.users.values()) {
+      if (user.serverId === serverId) ids.push(user.id);
+    }
+    return ids;
+  }
+
+  getServerOnlineCount(serverId = 'main') {
+    let count = 0;
+    for (const user of this.users.values()) {
+      if (user.serverId === serverId) count++;
+    }
+    return count;
+  }
+
+  removeServer(serverId) {
+    const affectedUserIds = this.getServerUserIds(serverId);
+    for (const [chId, ch] of this.channels.entries()) {
+      if (ch.serverId === serverId) {
+        this.channels.delete(chId);
+      }
+    }
+    return affectedUserIds;
   }
 
   setServerMuted(userId, serverMuted) {
@@ -455,21 +606,22 @@ export class RoomManager {
   }
 
   deleteChannel(channelId) {
-    if (channelId === this.defaultChannelId) {
-      return { ok: false, code: 'CANNOT_DELETE_DEFAULT', error: 'Não é possível remover o canal padrão.' };
-    }
     const channel = this.channels.get(channelId);
     if (!channel) {
       return { ok: false, code: 'CHANNEL_NOT_FOUND', error: 'Canal não encontrado.' };
     }
+    const serverDefaultId = this.getDefaultChannelId(channel.serverId);
+    if (channelId === serverDefaultId) {
+      return { ok: false, code: 'CANNOT_DELETE_DEFAULT', error: 'Não é possível remover o canal padrão.' };
+    }
 
-    const fallbackChannel = this.channels.get(this.defaultChannelId);
+    const fallbackChannel = this.channels.get(serverDefaultId);
     const movedUserIds = Array.from(channel.users);
 
     for (const uid of movedUserIds) {
       const user = this.users.get(uid);
       if (user) {
-        user.channelId = this.defaultChannelId;
+        user.channelId = serverDefaultId;
         user.speaking = false;
         fallbackChannel?.users.add(uid);
       }
@@ -478,7 +630,7 @@ export class RoomManager {
     const detachedChildren = [];
     if (channel.isCategory) {
       for (const ch of this.channels.values()) {
-        if (ch.parentId === channelId) {
+        if (ch.parentId === channelId && ch.serverId === channel.serverId) {
           ch.parentId = null;
           detachedChildren.push(ch);
         }
@@ -488,12 +640,13 @@ export class RoomManager {
     this.channels.delete(channelId);
     return {
       ok: true,
+      serverId: channel.serverId,
       deletedChannelName: channel.name,
       wasPermanent: Boolean(channel.permanent),
       wasCategory: Boolean(channel.isCategory),
       detachedChildren,
-      fallbackChannelId: this.defaultChannelId,
-      fallbackChannelName: fallbackChannel?.name || this.defaultChannelId,
+      fallbackChannelId: serverDefaultId,
+      fallbackChannelName: fallbackChannel?.name || 'Lobby',
       movedUserIds
     };
   }
@@ -596,6 +749,7 @@ export class RoomManager {
       id: user.id,
       username: user.username || user.nickname,
       nickname: user.nickname,
+      serverId: user.serverId || 'main',
       role: user.role,
       permissions: user.permissions || null,
       channelId: user.channelId,
@@ -614,6 +768,7 @@ export class RoomManager {
     }
     return {
       id: channel.id,
+      serverId: channel.serverId || 'main',
       name: channel.name,
       description: channel.description,
       permanent: channel.permanent,
@@ -627,16 +782,21 @@ export class RoomManager {
     };
   }
 
-  getPublicState() {
-    const sortedChannels = Array.from(this.channels.values()).sort((a, b) => {
-      if (a.permanent !== b.permanent) return a.permanent ? -1 : 1;
-      if (a.order !== b.order) return a.order - b.order;
-      return a.createdAt - b.createdAt;
-    });
+  getPublicState(serverId = 'main') {
+    const sid = serverId || 'main';
+    this.ensureServer(sid);
+    const sortedChannels = Array.from(this.channels.values())
+      .filter((ch) => (ch.serverId || 'main') === sid)
+      .sort((a, b) => {
+        if (a.permanent !== b.permanent) return a.permanent ? -1 : 1;
+        if (a.order !== b.order) return a.order - b.order;
+        return a.createdAt - b.createdAt;
+      });
 
     return {
+      serverId: sid,
       channels: sortedChannels.map((ch) => this.serializeChannel(ch)),
-      totalUsers: this.users.size
+      totalUsers: this.getServerOnlineCount(sid)
     };
   }
 }

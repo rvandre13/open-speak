@@ -8,6 +8,10 @@
 
 ---
 
+## Concluído (`v2.0.0`)
+- [x] **Servidores Individuais estilo Discord:** barra lateral de servidores, qualquer usuário pode criar seu próprio servidor, montar categorias/salas/cargos/permissões/banimentos isolados e compartilhar link de convite exclusivo (`/join?convite=...` e `openspeak://`).
+- [x] **Configurações Gerais com abas (`Áudio e Atalhos` + `Telemetria`)** e **barra discreta de telemetria no rodapé** com **Ping de Voz (P2P)**, **CPU (%)** e **Memória RAM** (leitura nativa Win32 no Desktop).
+
 ## Concluído (`v1.5.0`)
 - [x] **Salas em estilo árvore com Categorias (pastas de organização não comunicáveis)** + salas permanentes persistidas no PostgreSQL/JSON.
 - [x] **Correção definitiva de mover usuários no App Desktop** (`dragDropEnabled: false` no Tauri WebView2 + menu `"Mover para sala"` no botão direito).

@@ -16,6 +16,7 @@
         <span class="brand-title">Open Speak</span>
         <span class="brand-divider">•</span>
         <span id="server-name" class="server-name">Desconectado</span>
+        <button id="btn-copy-server-invite" class="btn-ghost btn-sm hidden" title="Copiar link de convite deste servidor">🔗 Convite</button>
       </div>
 
       <div class="topbar-status">
@@ -23,7 +24,6 @@
           <span class="dot"></span>
           <span id="connection-text">Offline</span>
         </span>
-        <span id="voice-ping-badge" class="mono-badge voice-ping-badge hidden" title="Latência real da voz P2P (WebRTC) com quem está na sala">Voz: -- ms</span>
         <span id="online-count" class="mono-badge" title="Jogadores online">0 online</span>
         <button id="btn-reset-audio" class="btn-ghost btn-sm" title="Reconectar áudio e microfone sem sair da sala">↻ Áudio</button>
         <button id="btn-top-update" class="btn-ghost btn-sm hidden" title="Verificar e instalar atualizações do Open Speak">⬇ Atualizar</button>
@@ -43,6 +43,13 @@
 
     <!-- Corpo Principal -->
     <main class="workspace">
+      <!-- Barra Lateral de Servidores (estilo Discord) -->
+      <nav class="server-rail" aria-label="Meus Servidores">
+        <div id="server-rail-list" class="server-rail-list"></div>
+        <div class="server-rail-divider"></div>
+        <button id="btn-add-server" class="server-rail-btn add-btn" title="Criar servidor próprio ou entrar por link de convite">+</button>
+      </nav>
+
       <!-- Painel Esquerdo: Árvore de Canais + Dock de Voz -->
       <aside class="sidebar">
         <div class="sidebar-header">
@@ -111,12 +118,12 @@
               <span>Áudio</span>
             </button>
 
-            <button id="btn-settings" class="icon-btn" title="Configurações de áudio">
+            <button id="btn-settings" class="icon-btn" title="Configurações gerais (Áudio, Atalhos e Telemetria)">
               <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <circle cx="12" cy="12" r="3" />
                 <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" />
               </svg>
-              <span>Áudio+</span>
+              <span>Config.</span>
             </button>
 
             <button id="btn-disconnect" class="icon-btn danger-subtle" title="Desconectar do servidor">
@@ -178,6 +185,16 @@
         </form>
       </section>
     </main>
+
+    <!-- Barra sutil de Telemetria no rodapé -->
+    <footer id="telemetry-footer" class="telemetry-footer" aria-label="Telemetria em tempo real">
+      <div class="telemetry-items">
+        <span id="voice-ping-badge" class="telemetry-item" title="Latência real da voz P2P (WebRTC) com quem está na sala">Voz: -- ms</span>
+        <span id="telemetry-cpu" class="telemetry-item" title="Uso de CPU do sistema">CPU: --%</span>
+        <span id="telemetry-ram" class="telemetry-item" title="Uso de Memória RAM">RAM: --</span>
+      </div>
+      <span class="telemetry-brand">Open Speak v2.0.0</span>
+    </footer>
   </div>
 
   <!-- Modal: Login / Cadastro / Servidor -->
@@ -331,6 +348,66 @@
     </div>
   </div>
 
+  <!-- Modal: Criar ou Entrar em Servidor -->
+  <div id="modal-servers" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Servidores</h3>
+        <button class="btn-close" data-close-modal="modal-servers" aria-label="Fechar">&times;</button>
+      </div>
+      <div class="form-stack">
+        <div class="segmented-control">
+          <button type="button" class="seg-btn active" data-server-tab="create">Criar Servidor</button>
+          <button type="button" class="seg-btn" data-server-tab="join">Entrar com Convite</button>
+        </div>
+
+        <form id="form-create-server" class="form-stack">
+          <label class="field">
+            <span>Nome do seu servidor</span>
+            <input id="input-new-server-name" type="text" minlength="2" maxlength="32" required placeholder="Ex: Galera do CS2" />
+          </label>
+          <p class="hint-text">Você será o Admin deste servidor: poderá criar categorias, salas permanentes, definir permissões de moderadores e gerar seu link exclusivo de convite.</p>
+          <div class="modal-actions">
+            <button type="button" class="btn-secondary" data-close-modal="modal-servers">Cancelar</button>
+            <button type="submit" class="btn-primary">Criar Servidor</button>
+          </div>
+        </form>
+
+        <form id="form-join-server" class="form-stack hidden">
+          <label class="field">
+            <span>Link ou código de convite</span>
+            <input id="input-server-invite-code" type="text" maxlength="200" required placeholder="Ex: https://.../join?convite=cs2-a1b2 ou cs2-a1b2" />
+          </label>
+          <p class="hint-text">Cole o link completo que seu amigo mandou ou apenas o código do convite.</p>
+          <div class="modal-actions">
+            <button type="button" class="btn-secondary" data-close-modal="modal-servers">Cancelar</button>
+            <button type="submit" class="btn-primary">Entrar no Servidor</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Renomear Servidor -->
+  <div id="modal-rename-server" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Renomear Servidor</h3>
+        <button class="btn-close" data-close-modal="modal-rename-server" aria-label="Fechar">&times;</button>
+      </div>
+      <form id="form-rename-server" class="form-stack">
+        <label class="field">
+          <span>Novo nome do servidor</span>
+          <input id="input-rename-server-name" type="text" minlength="2" maxlength="32" required />
+        </label>
+        <div class="modal-actions">
+          <button type="button" class="btn-secondary" data-close-modal="modal-rename-server">Cancelar</button>
+          <button type="submit" class="btn-primary">Salvar</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- Modal: Visualizador de Imagem (Lightbox) -->
   <div id="modal-media-viewer" class="modal-backdrop hidden">
     <div class="media-lightbox">
@@ -361,15 +438,21 @@
     </div>
   </div>
 
-  <!-- Modal: Configurações de Áudio -->
+  <!-- Modal: Configurações Gerais (Abas: Áudio e Telemetria) -->
   <div id="modal-settings" class="modal-backdrop hidden">
     <div class="modal-card modal-wide">
       <div class="modal-header">
-        <h3>Configurações de Áudio</h3>
+        <h3>Configurações Gerais</h3>
         <button class="btn-close" data-close-modal="modal-settings" aria-label="Fechar">&times;</button>
       </div>
 
       <div class="form-stack">
+        <div class="segmented-control">
+          <button type="button" class="seg-btn active" data-settings-tab="audio">Áudio e Atalhos</button>
+          <button type="button" class="seg-btn" data-settings-tab="telemetry">Telemetria</button>
+        </div>
+
+        <div id="settings-tab-audio" class="form-stack">
         <div class="grid-2">
           <label class="field">
             <span>Microfone (Entrada)</span>
@@ -513,6 +596,35 @@
           </div>
           <button type="button" id="btn-mic-test" class="btn-secondary">Testar Mic</button>
         </div>
+        </div>
+
+        <div id="settings-tab-telemetry" class="form-stack hidden">
+          <div class="panel-box form-stack">
+            <strong style="font-size: 13px;">Barra de Telemetria no Rodapé</strong>
+            <p class="hint-text">Escolha quais informações em tempo real aparecem na barra discreta no rodapé do Open Speak.</p>
+
+            <label class="checkbox-row">
+              <input id="check-telemetry-enabled" type="checkbox" checked />
+              <span>Exibir barra de telemetria no rodapé</span>
+            </label>
+
+            <div id="telemetry-sub-options" class="form-stack" style="padding-left: 18px; margin-top: 4px;">
+              <label class="checkbox-row">
+                <input id="check-telemetry-voice" type="checkbox" checked />
+                <span>Ping de Voz (latência real P2P na sala)</span>
+              </label>
+              <label class="checkbox-row">
+                <input id="check-telemetry-cpu" type="checkbox" checked />
+                <span>Uso de CPU (%)</span>
+              </label>
+              <label class="checkbox-row">
+                <input id="check-telemetry-ram" type="checkbox" checked />
+                <span>Uso de Memória RAM</span>
+              </label>
+            </div>
+            <p class="hint-text">No Open Speak Desktop (Windows), CPU e RAM são lidos diretamente do sistema com consumo praticamente zero.</p>
+          </div>
+        </div>
 
         <div class="modal-actions">
           <button type="button" id="btn-refresh-devices" class="btn-ghost">Atualizar dispositivos</button>
@@ -574,7 +686,7 @@
           </div>
           <div class="row-between">
             <span class="muted-text">Versão</span>
-            <span class="mono-badge">v1.5.0</span>
+            <span class="mono-badge">v2.0.0</span>
           </div>
         </div>
 
@@ -616,6 +728,17 @@
         </div>
 
         <div id="admin-tab-accounts" class="form-stack">
+          <div id="admin-server-invite-box" class="panel-box row-between hidden">
+            <div>
+              <strong style="font-size: 12.5px;">Link de Convite deste Servidor</strong>
+              <p id="admin-server-invite-url" class="hint-text" style="word-break: break-all;"></p>
+            </div>
+            <div class="row-gap">
+              <button type="button" id="btn-admin-copy-invite" class="btn-primary btn-sm">Copiar</button>
+              <button type="button" id="btn-admin-regen-invite" class="btn-secondary btn-sm" title="Gerar novo código de convite">Renovar</button>
+            </div>
+          </div>
+
           <form id="form-admin-create-account" class="panel-box form-stack">
             <strong style="font-size: 12.5px;">Criar nova conta direto no banco de dados</strong>
             <div class="admin-create-grid">
@@ -654,6 +777,6 @@
   <!-- Toast de Notificação -->
   <div id="toast" class="toast hidden" role="status"></div>
 
-  <script type="module" src="/js/app.js?v=15"></script>
+  <script type="module" src="/js/app.js?v=16"></script>
 </body>
 </html>

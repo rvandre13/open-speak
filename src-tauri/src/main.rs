@@ -24,6 +24,23 @@ struct GlobalShortcutsResult {
 }
 
 #[derive(Clone, Serialize)]
+struct SystemTelemetry {
+    cpu_percent: f32,
+    ram_percent: u32,
+    ram_used_mb: u64,
+    ram_total_mb: u64,
+}
+
+#[derive(Clone, Copy)]
+struct CpuSample {
+    idle: u64,
+    kernel: u64,
+    user: u64,
+}
+
+struct CpuMonitorState(Mutex<Option<CpuSample>>);
+
+#[derive(Clone, Serialize)]
 struct UpdateStatusPayload {
     status: String,
     version: String,
@@ -37,6 +54,118 @@ struct PendingDeepLink(Mutex<Option<String>>);
 #[link(name = "user32")]
 extern "system" {
     fn GetAsyncKeyState(vkey: i32) -> i16;
+}
+
+#[cfg(target_os = "windows")]
+#[repr(C)]
+struct FileTime {
+    low: u32,
+    high: u32,
+}
+
+#[cfg(target_os = "windows")]
+#[repr(C)]
+struct MemoryStatusEx {
+    dw_length: u32,
+    dw_memory_load: u32,
+    ull_total_phys: u64,
+    ull_avail_phys: u64,
+    ull_total_page_file: u64,
+    ull_avail_page_file: u64,
+    ull_total_virtual: u64,
+    ull_avail_virtual: u64,
+    ull_avail_extended_virtual: u64,
+}
+
+#[cfg(target_os = "windows")]
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetSystemTimes(
+        lp_idle_time: *mut FileTime,
+        lp_kernel_time: *mut FileTime,
+        lp_user_time: *mut FileTime,
+    ) -> i32;
+    fn GlobalMemoryStatusEx(lp_buffer: *mut MemoryStatusEx) -> i32;
+}
+
+#[cfg(target_os = "windows")]
+fn read_windows_telemetry(prev: &mut Option<CpuSample>) -> SystemTelemetry {
+    let mut cpu_percent: f32 = 0.0;
+    let mut idle_ft = FileTime { low: 0, high: 0 };
+    let mut kernel_ft = FileTime { low: 0, high: 0 };
+    let mut user_ft = FileTime { low: 0, high: 0 };
+
+    if unsafe { GetSystemTimes(&mut idle_ft, &mut kernel_ft, &mut user_ft) } != 0 {
+        let cur = CpuSample {
+            idle: ((idle_ft.high as u64) << 32) | (idle_ft.low as u64),
+            kernel: ((kernel_ft.high as u64) << 32) | (kernel_ft.low as u64),
+            user: ((user_ft.high as u64) << 32) | (user_ft.low as u64),
+        };
+        if let Some(last) = *prev {
+            let d_idle = cur.idle.saturating_sub(last.idle);
+            let d_kernel = cur.kernel.saturating_sub(last.kernel);
+            let d_user = cur.user.saturating_sub(last.user);
+            let d_total = d_kernel.saturating_add(d_user);
+            if d_total > 0 {
+                let d_busy = d_total.saturating_sub(d_idle);
+                cpu_percent = ((d_busy as f64 / d_total as f64) * 100.0).clamp(0.0, 100.0) as f32;
+            }
+        }
+        *prev = Some(cur);
+    }
+
+    let mut mem = MemoryStatusEx {
+        dw_length: std::mem::size_of::<MemoryStatusEx>() as u32,
+        dw_memory_load: 0,
+        ull_total_phys: 0,
+        ull_avail_phys: 0,
+        ull_total_page_file: 0,
+        ull_avail_page_file: 0,
+        ull_total_virtual: 0,
+        ull_avail_virtual: 0,
+        ull_avail_extended_virtual: 0,
+    };
+
+    let mut ram_percent: u32 = 0;
+    let mut ram_used_mb: u64 = 0;
+    let mut ram_total_mb: u64 = 0;
+
+    if unsafe { GlobalMemoryStatusEx(&mut mem) } != 0 {
+        ram_percent = mem.dw_memory_load;
+        ram_total_mb = mem.ull_total_phys / (1024 * 1024);
+        let used_bytes = mem.ull_total_phys.saturating_sub(mem.ull_avail_phys);
+        ram_used_mb = used_bytes / (1024 * 1024);
+    }
+
+    SystemTelemetry {
+        cpu_percent,
+        ram_percent,
+        ram_used_mb,
+        ram_total_mb,
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn read_windows_telemetry(_prev: &mut Option<CpuSample>) -> SystemTelemetry {
+    SystemTelemetry {
+        cpu_percent: 0.0,
+        ram_percent: 0,
+        ram_used_mb: 0,
+        ram_total_mb: 0,
+    }
+}
+
+#[tauri::command]
+fn get_system_telemetry(cpu_state: State<'_, CpuMonitorState>) -> SystemTelemetry {
+    if let Ok(mut guard) = cpu_state.0.lock() {
+        return read_windows_telemetry(&mut guard);
+    }
+    SystemTelemetry {
+        cpu_percent: 0.0,
+        ram_percent: 0,
+        ram_used_mb: 0,
+        ram_total_mb: 0,
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -425,6 +554,7 @@ fn main() {
     tauri::Builder::default()
         .manage(PendingDeepLink(Mutex::new(initial_deep_link)))
         .manage(MouseShortcutsState(Arc::clone(&mouse_shortcuts)))
+        .manage(CpuMonitorState(Mutex::new(None)))
         // Instância única + deep-link openspeak:// quando o app já está aberto
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             if let Some(url) = extract_deep_link(&args) {
@@ -443,6 +573,7 @@ fn main() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             set_global_shortcuts,
+            get_system_telemetry,
             check_for_updates,
             take_pending_deep_link
         ])

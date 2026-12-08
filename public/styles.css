@@ -389,7 +389,110 @@ html, body {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: 330px 1fr;
+  grid-template-columns: 58px 310px 1fr;
+}
+
+/* Barra Lateral de Servidores (estilo Discord) */
+.server-rail {
+  background: #0a0f18;
+  border-right: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 10px 0;
+  gap: 8px;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.server-rail::-webkit-scrollbar {
+  display: none;
+}
+
+.server-rail-list {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+
+.server-rail-item {
+  position: relative;
+  width: 100%;
+  display: flex;
+  justify-content: center;
+}
+
+.server-rail-item::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 3px;
+  height: 0;
+  border-radius: 0 3px 3px 0;
+  background: var(--accent);
+  transition: height 0.14s ease;
+}
+
+.server-rail-item:hover::before {
+  height: 16px;
+}
+
+.server-rail-item.active::before {
+  height: 30px;
+}
+
+.server-rail-btn {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: var(--bg-elevated);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: border-radius 0.15s ease, background 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
+}
+
+.server-rail-btn:hover,
+.server-rail-item.active .server-rail-btn {
+  border-radius: 13px;
+  border-color: var(--accent);
+}
+
+.server-rail-item.active .server-rail-btn {
+  box-shadow: 0 4px 14px rgba(56, 189, 248, 0.28);
+}
+
+.server-rail-btn.add-btn {
+  background: rgba(34, 197, 94, 0.12);
+  border-color: rgba(34, 197, 94, 0.35);
+  color: #86efac;
+  font-size: 22px;
+  font-weight: 500;
+  line-height: 1;
+}
+
+.server-rail-btn.add-btn:hover {
+  background: rgba(34, 197, 94, 0.24);
+  border-color: #22c55e;
+  color: #ffffff;
+}
+
+.server-rail-divider {
+  width: 28px;
+  height: 1px;
+  background: var(--border);
+  flex-shrink: 0;
 }
 
 /* Sidebar — Árvore de Canais */
@@ -1685,11 +1788,87 @@ input:disabled {
   color: var(--text-muted);
 }
 
+/* Barra sutil de Telemetria no Rodapé */
+.telemetry-footer {
+  height: 24px;
+  padding: 0 14px;
+  background: #090e16;
+  border-top: 1px solid rgba(148, 163, 184, 0.14);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.telemetry-items {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+
+.telemetry-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.telemetry-item.good {
+  color: #86efac;
+}
+
+.telemetry-item.warn {
+  color: #fcd34d;
+}
+
+.telemetry-item.high {
+  color: #fca5a5;
+}
+
+.telemetry-brand {
+  opacity: 0.5;
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
 /* Responsivo */
 @media (max-width: 760px) {
   .workspace {
     grid-template-columns: 1fr;
-    grid-template-rows: 52% 48%;
+    grid-template-rows: 54px 48% 1fr;
+  }
+
+  .server-rail {
+    flex-direction: row;
+    padding: 6px 10px;
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+    overflow-x: auto;
+    overflow-y: hidden;
+  }
+
+  .server-rail-list {
+    flex-direction: row;
+    width: auto;
+  }
+
+  .server-rail-item {
+    width: auto;
+  }
+
+  .server-rail-item::before {
+    display: none;
+  }
+
+  .server-rail-divider {
+    width: 1px;
+    height: 26px;
   }
 
   .sidebar {

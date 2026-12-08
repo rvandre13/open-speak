@@ -1,5 +1,5 @@
-import { AudioEngine } from './audio.js?v=15';
-import { RtcManager } from './rtc.js?v=15';
+import { AudioEngine } from './audio.js?v=16';
+import { RtcManager } from './rtc.js?v=16';
 
 const PREFS_KEY = 'openspeak_prefs_v1';
 const AUDIO_MIGRATION_VERSION = 3;
@@ -16,6 +16,7 @@ const DEFAULT_PREFS = {
   bookmarks: [],
   sessionsByServer: {},
   credentialsByServer: {},
+  lastServerByOrigin: {},
   mode: 'vad',
   vadThreshold: 14,
   pttCode: 'KeyV',
@@ -37,6 +38,10 @@ const DEFAULT_PREFS = {
   ttsVoiceURI: 'neural:pt-BR-FranciscaNeural',
   ttsVolume: 75,
   masterVolume: 100,
+  telemetryEnabled: true,
+  telemetryShowVoicePing: true,
+  telemetryShowCpu: true,
+  telemetryShowRam: true,
   volumesByNick: {},
   lastNonZeroVolByNick: {}
 };
@@ -52,6 +57,7 @@ function loadPrefs() {
       bookmarks: Array.isArray(parsed.bookmarks) ? parsed.bookmarks : [],
       sessionsByServer: { ...(parsed.sessionsByServer || {}) },
       credentialsByServer: { ...(parsed.credentialsByServer || {}) },
+      lastServerByOrigin: { ...(parsed.lastServerByOrigin || {}) },
       volumesByNick: { ...(parsed.volumesByNick || {}) },
       lastNonZeroVolByNick: { ...(parsed.lastNonZeroVolByNick || {}) }
     };
@@ -230,9 +236,13 @@ function isSafeForGlobalShortcut(shortcutCode) {
 // Elementos DOM
 const el = {
   serverName: document.getElementById('server-name'),
+  btnCopyServerInvite: document.getElementById('btn-copy-server-invite'),
   connectionPill: document.getElementById('connection-pill'),
   connectionText: document.getElementById('connection-text'),
   voicePingBadge: document.getElementById('voice-ping-badge'),
+  telemetryFooter: document.getElementById('telemetry-footer'),
+  telemetryCpu: document.getElementById('telemetry-cpu'),
+  telemetryRam: document.getElementById('telemetry-ram'),
   onlineCount: document.getElementById('online-count'),
   btnResetAudio: document.getElementById('btn-reset-audio'),
   btnTopUpdate: document.getElementById('btn-top-update'),
@@ -245,6 +255,8 @@ const el = {
   audioBannerText: document.getElementById('audio-banner-text'),
   btnRetryMic: document.getElementById('btn-retry-mic'),
 
+  serverRailList: document.getElementById('server-rail-list'),
+  btnAddServer: document.getElementById('btn-add-server'),
   channelTree: document.getElementById('channel-tree'),
   btnNewCategory: document.getElementById('btn-new-category'),
   btnNewChannel: document.getElementById('btn-new-channel'),
@@ -318,6 +330,16 @@ const el = {
   inputCategoryName: document.getElementById('input-category-name'),
   inputCategoryDesc: document.getElementById('input-category-desc'),
 
+  modalServers: document.getElementById('modal-servers'),
+  formCreateServer: document.getElementById('form-create-server'),
+  inputNewServerName: document.getElementById('input-new-server-name'),
+  formJoinServer: document.getElementById('form-join-server'),
+  inputServerInviteCode: document.getElementById('input-server-invite-code'),
+
+  modalRenameServer: document.getElementById('modal-rename-server'),
+  formRenameServer: document.getElementById('form-rename-server'),
+  inputRenameServerName: document.getElementById('input-rename-server-name'),
+
   modalMediaViewer: document.getElementById('modal-media-viewer'),
   mediaViewerImg: document.getElementById('media-viewer-img'),
   mediaViewerCaption: document.getElementById('media-viewer-caption'),
@@ -360,6 +382,13 @@ const el = {
   ttsVolLabel: document.getElementById('tts-vol-label'),
   btnMicTest: document.getElementById('btn-mic-test'),
   btnRefreshDevices: document.getElementById('btn-refresh-devices'),
+  settingsTabAudio: document.getElementById('settings-tab-audio'),
+  settingsTabTelemetry: document.getElementById('settings-tab-telemetry'),
+  checkTelemetryEnabled: document.getElementById('check-telemetry-enabled'),
+  telemetrySubOptions: document.getElementById('telemetry-sub-options'),
+  checkTelemetryVoice: document.getElementById('check-telemetry-voice'),
+  checkTelemetryCpu: document.getElementById('check-telemetry-cpu'),
+  checkTelemetryRam: document.getElementById('check-telemetry-ram'),
 
   modalAdmin: document.getElementById('modal-admin'),
   formAdmin: document.getElementById('form-admin'),
@@ -384,6 +413,10 @@ const el = {
   dbStorageBadge: document.getElementById('db-storage-badge'),
   adminTabAccounts: document.getElementById('admin-tab-accounts'),
   adminTabBans: document.getElementById('admin-tab-bans'),
+  adminServerInviteBox: document.getElementById('admin-server-invite-box'),
+  adminServerInviteUrl: document.getElementById('admin-server-invite-url'),
+  btnAdminCopyInvite: document.getElementById('btn-admin-copy-invite'),
+  btnAdminRegenInvite: document.getElementById('btn-admin-regen-invite'),
   formAdminCreateAccount: document.getElementById('form-admin-create-account'),
   adminNewUsername: document.getElementById('admin-new-username'),
   adminNewPassword: document.getElementById('admin-new-password'),
@@ -398,6 +431,10 @@ const el = {
 
 const prefs = loadPrefs();
 let INITIAL_CHANNEL_ID = new URLSearchParams(window.location.search).get('canal') || null;
+let INITIAL_INVITE_CODE =
+  new URLSearchParams(window.location.search).get('convite') ||
+  new URLSearchParams(window.location.search).get('invite') ||
+  null;
 
 const state = {
   ws: null,
@@ -414,6 +451,11 @@ const state = {
   createdAt: null,
   storageType: 'json',
   serverOrigin: '',
+  activeServerId: 'main',
+  activeServer: null,
+  servers: [],
+  isGlobalAdmin: false,
+  renamingServerId: null,
   userId: null,
   role: 'user',
   permissions: {},
@@ -524,13 +566,82 @@ function applyRttChip(chip, stats) {
 }
 
 function updateVoicePingSummary() {
+  if (!el.voicePingBadge) return;
   const avg = rtc.getAverageVoiceRtt();
   if (avg === null) {
-    el.voicePingBadge.classList.add('hidden');
-    return;
+    el.voicePingBadge.textContent = 'Voz: -- ms';
+    el.voicePingBadge.className = 'telemetry-item';
+  } else {
+    el.voicePingBadge.textContent = `Voz: ${avg} ms`;
+    el.voicePingBadge.className = `telemetry-item ${avg > 140 ? 'high' : avg > 65 ? 'warn' : 'good'}`;
   }
-  el.voicePingBadge.textContent = `Voz: ${avg} ms`;
-  el.voicePingBadge.className = `mono-badge voice-ping-badge ${avg > 140 ? 'high' : avg > 65 ? 'warn' : 'good'}`;
+  syncTelemetryVisibility();
+}
+
+let telemetryPollTimer = null;
+
+function syncTelemetryVisibility() {
+  const anyItem =
+    prefs.telemetryShowVoicePing || prefs.telemetryShowCpu || prefs.telemetryShowRam;
+  const showFooter = Boolean(prefs.telemetryEnabled && anyItem);
+  el.telemetryFooter?.classList.toggle('hidden', !showFooter);
+  el.voicePingBadge?.classList.toggle('hidden', !prefs.telemetryShowVoicePing);
+  el.telemetryCpu?.classList.toggle('hidden', !prefs.telemetryShowCpu);
+  el.telemetryRam?.classList.toggle('hidden', !prefs.telemetryShowRam);
+
+  if (el.telemetrySubOptions) {
+    el.telemetrySubOptions.style.opacity = prefs.telemetryEnabled ? '1' : '0.45';
+    el.telemetrySubOptions.style.pointerEvents = prefs.telemetryEnabled ? 'auto' : 'none';
+  }
+
+  const needsSystemPoll = showFooter && (prefs.telemetryShowCpu || prefs.telemetryShowRam);
+  if (needsSystemPoll && !telemetryPollTimer) {
+    pollSystemTelemetry();
+    telemetryPollTimer = setInterval(pollSystemTelemetry, 2500);
+  } else if (!needsSystemPoll && telemetryPollTimer) {
+    clearInterval(telemetryPollTimer);
+    telemetryPollTimer = null;
+  }
+}
+
+async function pollSystemTelemetry() {
+  const tauriCore = window.__TAURI__?.core;
+  if (tauriCore?.invoke) {
+    try {
+      const stats = await tauriCore.invoke('get_system_telemetry');
+      if (stats) {
+        if (el.telemetryCpu) {
+          const cpu = Math.round(Number(stats.cpu_percent) || 0);
+          el.telemetryCpu.textContent = `CPU: ${cpu}%`;
+          el.telemetryCpu.className = `telemetry-item ${cpu >= 85 ? 'high' : cpu >= 60 ? 'warn' : ''}`;
+        }
+        if (el.telemetryRam) {
+          const pct = Number(stats.ram_percent) || 0;
+          const usedGb = ((Number(stats.ram_used_mb) || 0) / 1024).toFixed(1);
+          const totalGb = ((Number(stats.ram_total_mb) || 0) / 1024).toFixed(0);
+          el.telemetryRam.textContent = `RAM: ${pct}% (${usedGb}/${totalGb} GB)`;
+          el.telemetryRam.className = `telemetry-item ${pct >= 88 ? 'high' : pct >= 75 ? 'warn' : ''}`;
+        }
+      }
+      return;
+    } catch {}
+  }
+
+  // Fallback informativo quando aberto no navegador comum
+  if (el.telemetryCpu) {
+    el.telemetryCpu.textContent = 'CPU: App Desktop';
+    el.telemetryCpu.className = 'telemetry-item';
+  }
+  if (el.telemetryRam) {
+    const mem = performance?.memory;
+    if (mem && mem.usedJSHeapSize) {
+      const mb = Math.round(mem.usedJSHeapSize / (1024 * 1024));
+      el.telemetryRam.textContent = `RAM: ${mb} MB (aba)`;
+    } else {
+      el.telemetryRam.textContent = 'RAM: App Desktop';
+    }
+    el.telemetryRam.className = 'telemetry-item';
+  }
 }
 
 // Aplicar preferências iniciais no motor de áudio e UI
@@ -582,6 +693,11 @@ function applyPrefsToAudioAndUi() {
   el.checkAnnounceNick.checked = prefs.announceNicknames;
   el.sliderTtsVol.value = String(prefs.ttsVolume);
   el.ttsVolLabel.textContent = `${prefs.ttsVolume}%`;
+  if (el.checkTelemetryEnabled) el.checkTelemetryEnabled.checked = Boolean(prefs.telemetryEnabled);
+  if (el.checkTelemetryVoice) el.checkTelemetryVoice.checked = Boolean(prefs.telemetryShowVoicePing);
+  if (el.checkTelemetryCpu) el.checkTelemetryCpu.checked = Boolean(prefs.telemetryShowCpu);
+  if (el.checkTelemetryRam) el.checkTelemetryRam.checked = Boolean(prefs.telemetryShowRam);
+  syncTelemetryVisibility();
 
   document.querySelectorAll('[data-tx-mode]').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.txMode === prefs.mode);
@@ -820,9 +936,19 @@ function syncUrlChannel(channelId) {
   } catch {}
 }
 
+function getServerInviteUrl(inviteCode) {
+  const base = state.serverOrigin || normalizeServerOrigin(el.inputServerUrl.value);
+  const url = new URL('/join', base);
+  if (inviteCode) url.searchParams.set('convite', inviteCode);
+  return url.toString();
+}
+
 function getChannelShareUrl(channelId) {
   const base = state.serverOrigin || normalizeServerOrigin(el.inputServerUrl.value);
   const url = new URL('/join', base);
+  if (state.activeServer?.inviteCode && !state.activeServer.isMain) {
+    url.searchParams.set('convite', state.activeServer.inviteCode);
+  }
   if (channelId) url.searchParams.set('canal', channelId);
   return url.toString();
 }
@@ -831,8 +957,190 @@ function getProtocolInviteUrl(channelId) {
   const base = state.serverOrigin || normalizeServerOrigin(el.inputServerUrl.value);
   const url = new URL('openspeak://connect');
   url.searchParams.set('server', base);
+  if (state.activeServer?.inviteCode && !state.activeServer.isMain) {
+    url.searchParams.set('convite', state.activeServer.inviteCode);
+  }
   if (channelId) url.searchParams.set('canal', channelId);
   return url.toString();
+}
+
+const SERVER_GRADIENTS = [
+  'linear-gradient(135deg, #2563eb, #38bdf8)',
+  'linear-gradient(135deg, #7c3aed, #ec4899)',
+  'linear-gradient(135deg, #059669, #34d399)',
+  'linear-gradient(135deg, #d97706, #f59e0b)',
+  'linear-gradient(135deg, #dc2626, #f97316)',
+  'linear-gradient(135deg, #0891b2, #6366f1)'
+];
+
+function getServerInitials(name) {
+  const words = String(name || 'OS')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (words.length >= 2) {
+    return `${words[0][0]}${words[1][0]}`.toUpperCase();
+  }
+  return String(name || 'OS').slice(0, 2).toUpperCase();
+}
+
+function getServerGradient(serverId) {
+  let hash = 0;
+  const s = String(serverId || 'main');
+  for (let i = 0; i < s.length; i++) {
+    hash = (hash * 31 + s.charCodeAt(i)) >>> 0;
+  }
+  return SERVER_GRADIENTS[hash % SERVER_GRADIENTS.length];
+}
+
+function syncActiveServerInviteUi() {
+  const srv = state.activeServer;
+  if (el.btnCopyServerInvite) {
+    el.btnCopyServerInvite.classList.toggle('hidden', !(state.connected && srv?.inviteCode));
+  }
+  if (el.adminServerInviteBox && el.adminServerInviteUrl) {
+    if (srv?.inviteCode && state.role === 'admin') {
+      el.adminServerInviteUrl.textContent = getServerInviteUrl(srv.inviteCode);
+      el.adminServerInviteBox.classList.remove('hidden');
+    } else {
+      el.adminServerInviteBox.classList.add('hidden');
+    }
+  }
+  if (el.formAdminCreateAccount) {
+    const canGlobalAccounts = state.activeServerId === 'main' && state.isGlobalAdmin;
+    el.formAdminCreateAccount.classList.toggle('hidden', !canGlobalAccounts);
+  }
+}
+
+function renderServerRail() {
+  if (!el.serverRailList) return;
+  el.serverRailList.replaceChildren();
+  const frag = document.createDocumentFragment();
+
+  for (const srv of state.servers) {
+    const wrap = document.createElement('div');
+    wrap.className = `server-rail-item${srv.id === state.activeServerId ? ' active' : ''}`;
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'server-rail-btn';
+    btn.textContent = srv.icon || getServerInitials(srv.name);
+    btn.title = `${srv.name}${srv.role === 'admin' ? ' (Admin)' : srv.role === 'mod' ? ' (Mod)' : ''}\nBotão direito para convite/opções`;
+    if (srv.id === state.activeServerId) {
+      btn.style.background = getServerGradient(srv.id);
+      btn.style.color = '#ffffff';
+    }
+
+    btn.addEventListener('click', () => {
+      if (!state.connected || srv.id === state.activeServerId) return;
+      sendWs({ type: 'switch-server', serverId: srv.id });
+    });
+
+    btn.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      openServerContextMenu(srv, e.clientX, e.clientY);
+    });
+
+    wrap.appendChild(btn);
+    frag.appendChild(wrap);
+  }
+
+  el.serverRailList.appendChild(frag);
+}
+
+function openServerContextMenu(srv, x, y) {
+  const frag = document.createDocumentFragment();
+
+  const header = document.createElement('div');
+  header.className = 'ctx-header';
+  const title = document.createElement('span');
+  title.className = 'ctx-title';
+  title.textContent = srv.name;
+  header.appendChild(title);
+  if (srv.role === 'admin') {
+    const b = document.createElement('span');
+    b.className = 'admin-badge';
+    b.textContent = 'ADMIN';
+    header.appendChild(b);
+  }
+  frag.appendChild(header);
+
+  if (srv.inviteCode) {
+    const btnCopy = document.createElement('button');
+    btnCopy.type = 'button';
+    btnCopy.className = 'ctx-item';
+    btnCopy.textContent = '🔗 Copiar link de convite';
+    btnCopy.addEventListener('click', async () => {
+      const link = getServerInviteUrl(srv.inviteCode);
+      try {
+        await navigator.clipboard.writeText(link);
+        showToast(`Link de convite de "${srv.name}" copiado!`);
+      } catch {
+        showToast(link);
+      }
+      closeContextMenu();
+    });
+    frag.appendChild(btnCopy);
+  }
+
+  if (srv.role === 'admin') {
+    const btnRename = document.createElement('button');
+    btnRename.type = 'button';
+    btnRename.className = 'ctx-item';
+    btnRename.textContent = 'Renomear servidor';
+    btnRename.addEventListener('click', () => {
+      closeContextMenu();
+      state.renamingServerId = srv.id;
+      el.inputRenameServerName.value = srv.name;
+      openModal('modal-rename-server');
+      el.inputRenameServerName.focus();
+    });
+    frag.appendChild(btnRename);
+
+    const btnRegen = document.createElement('button');
+    btnRegen.type = 'button';
+    btnRegen.className = 'ctx-item';
+    btnRegen.textContent = 'Gerar novo link de convite';
+    btnRegen.addEventListener('click', () => {
+      sendWs({ type: 'regenerate-invite', serverId: srv.id });
+      closeContextMenu();
+    });
+    frag.appendChild(btnRegen);
+  }
+
+  if (!srv.isMain) {
+    const div = document.createElement('div');
+    div.className = 'ctx-divider';
+    frag.appendChild(div);
+
+    if (srv.isOwner || state.isGlobalAdmin) {
+      const btnDel = document.createElement('button');
+      btnDel.type = 'button';
+      btnDel.className = 'ctx-item danger';
+      btnDel.textContent = 'Excluir servidor';
+      btnDel.addEventListener('click', () => {
+        closeContextMenu();
+        if (window.confirm(`Tem certeza que deseja excluir o servidor "${srv.name}" e todas as suas salas?`)) {
+          sendWs({ type: 'delete-server', serverId: srv.id });
+        }
+      });
+      frag.appendChild(btnDel);
+    } else {
+      const btnLeave = document.createElement('button');
+      btnLeave.type = 'button';
+      btnLeave.className = 'ctx-item danger';
+      btnLeave.textContent = 'Sair do servidor';
+      btnLeave.addEventListener('click', () => {
+        sendWs({ type: 'leave-server', serverId: srv.id });
+        closeContextMenu();
+      });
+      frag.appendChild(btnLeave);
+    }
+  }
+
+  el.contextMenu.replaceChildren(frag);
+  positionContextMenu(x, y);
 }
 
 function renderBookmarks() {
@@ -923,9 +1231,13 @@ function connectWebSocket() {
 
   ws.onopen = () => {
     acquireTabLock();
+    const pendingInvite = INITIAL_INVITE_CODE;
+    INITIAL_INVITE_CODE = null;
     sendWs({
       type: 'hello',
       token: state.authToken,
+      inviteCode: pendingInvite || undefined,
+      serverId: pendingInvite ? undefined : prefs.lastServerByOrigin?.[state.serverOrigin] || undefined,
       channelId: state.currentChannelId || INITIAL_CHANNEL_ID
     });
     startPingLoop();
@@ -946,6 +1258,10 @@ function connectWebSocket() {
         state.username = msg.username || state.username;
         state.role = msg.role || 'user';
         state.permissions = msg.permissions || {};
+        state.isGlobalAdmin = Boolean(msg.isGlobalAdmin);
+        state.activeServerId = msg.activeServerId || 'main';
+        state.activeServer = msg.activeServer || null;
+        state.servers = Array.isArray(msg.servers) ? msg.servers : [];
         state.createdAt = msg.createdAt || null;
         if (msg.storageType) updateStorageBadge(msg.storageType);
         state.currentChannelId = msg.currentChannelId;
@@ -959,6 +1275,7 @@ function connectWebSocket() {
             username: state.username,
             role: state.role
           };
+          prefs.lastServerByOrigin[state.serverOrigin] = state.activeServerId;
           prefs.nickname = state.username;
           savePrefs(prefs);
         }
@@ -967,13 +1284,16 @@ function connectWebSocket() {
         el.selfNickname.textContent = state.username;
         setConnectionUi('online', 'Conectado');
         syncAdminButton();
+        syncActiveServerInviteUi();
         syncVoiceButtons();
+        renderServerRail();
 
         renderChannelTree();
         renderActiveChannelHeader();
         renderChatHistory(msg.messages || []);
         syncUrlChannel(msg.currentChannelId);
         appendSystemMessage(`Conectado a ${msg.serverName}.`);
+        if (msg.notice) showToast(msg.notice);
         const initialCh = findChannelById(msg.currentChannelId);
         audio.notify('self-join', {
           nickname: state.username,
@@ -995,6 +1315,60 @@ function connectWebSocket() {
         if (msg.passwordRequiredChannel) {
           handleChannelClick(msg.passwordRequiredChannel);
         }
+        break;
+      }
+
+      case 'server-switched': {
+        rtc.closeAll();
+        closeContextMenu();
+        closeModal('modal-password');
+        closeModal('modal-bans');
+        state.activeServerId = msg.activeServerId || 'main';
+        state.activeServer = msg.activeServer || null;
+        if (Array.isArray(msg.servers)) state.servers = msg.servers;
+        state.role = msg.role || 'user';
+        state.permissions = msg.permissions || {};
+        state.currentChannelId = msg.currentChannelId;
+        state.serverState = msg.state;
+        audio.setServerMuted(false);
+
+        if (state.serverOrigin) {
+          prefs.lastServerByOrigin[state.serverOrigin] = state.activeServerId;
+          savePrefs(prefs);
+        }
+
+        el.serverName.textContent = msg.serverName || state.activeServer?.name || 'Open Speak';
+        syncAdminButton();
+        syncActiveServerInviteUi();
+        syncVoiceButtons();
+        renderServerRail();
+        renderChannelTree();
+        renderActiveChannelHeader();
+        renderChatHistory(msg.messages || []);
+        syncUrlChannel(msg.currentChannelId);
+        appendSystemMessage(`Você entrou no servidor "${el.serverName.textContent}".`);
+        if (msg.notice) showToast(msg.notice);
+        audio.notify('self-join', { nickname: state.username, channelName: msg.channelName || 'Lobby' });
+
+        await rtc.connectToPeers(msg.peers || []);
+        if (msg.passwordRequiredChannel) {
+          handleChannelClick(msg.passwordRequiredChannel);
+        }
+        break;
+      }
+
+      case 'servers-list': {
+        if (Array.isArray(msg.servers)) {
+          state.servers = msg.servers;
+          state.activeServer =
+            state.servers.find((s) => s.id === state.activeServerId) || state.activeServer;
+          if (state.activeServer?.name) {
+            el.serverName.textContent = state.activeServer.name;
+          }
+          renderServerRail();
+          syncActiveServerInviteUi();
+        }
+        if (msg.notice) showToast(msg.notice);
         break;
       }
 
@@ -1192,13 +1566,17 @@ function connectWebSocket() {
     state.connected = false;
     state.ws = null;
     rtc.closeAll();
-    el.voicePingBadge.classList.add('hidden');
+    updateVoicePingSummary();
 
     if (state.intentionalDisconnect) {
       releaseTabLock();
       state.sessionAdminToken = '';
+      state.servers = [];
+      state.activeServer = null;
       setConnectionUi('offline', 'Offline');
       syncAdminButton();
+      syncActiveServerInviteUi();
+      renderServerRail();
       el.serverName.textContent = 'Desconectado';
       el.onlineCount.textContent = '0 online';
       el.channelTree.replaceChildren();
@@ -2680,6 +3058,32 @@ document.querySelectorAll('[data-auth-tab]').forEach((btn) => {
   });
 });
 
+// Abas das Configurações Gerais (Áudio / Telemetria)
+document.querySelectorAll('[data-settings-tab]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const tab = btn.dataset.settingsTab;
+    document.querySelectorAll('[data-settings-tab]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.settingsTab === tab);
+    });
+    el.settingsTabAudio?.classList.toggle('hidden', tab !== 'audio');
+    el.settingsTabTelemetry?.classList.toggle('hidden', tab !== 'telemetry');
+    el.btnRefreshDevices?.classList.toggle('hidden', tab !== 'audio');
+  });
+});
+
+for (const [checkbox, prefKey] of [
+  [el.checkTelemetryEnabled, 'telemetryEnabled'],
+  [el.checkTelemetryVoice, 'telemetryShowVoicePing'],
+  [el.checkTelemetryCpu, 'telemetryShowCpu'],
+  [el.checkTelemetryRam, 'telemetryShowRam']
+]) {
+  checkbox?.addEventListener('change', () => {
+    prefs[prefKey] = checkbox.checked;
+    savePrefs(prefs);
+    syncTelemetryVisibility();
+  });
+}
+
 // Abas do Painel de Administração
 document.querySelectorAll('[data-admin-tab]').forEach((btn) => {
   btn.addEventListener('click', () => {
@@ -3046,6 +3450,72 @@ function openCategoryModal(existingCategory = null) {
 
 el.btnNewCategory?.addEventListener('click', () => openCategoryModal(null));
 el.btnNewChannel.addEventListener('click', () => openNewChannelModal(''));
+
+// Eventos Multi-Servidor (Criar / Entrar / Convite / Renomear)
+document.querySelectorAll('[data-server-tab]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const tab = btn.dataset.serverTab;
+    document.querySelectorAll('[data-server-tab]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.serverTab === tab);
+    });
+    el.formCreateServer?.classList.toggle('hidden', tab !== 'create');
+    el.formJoinServer?.classList.toggle('hidden', tab !== 'join');
+  });
+});
+
+el.btnAddServer?.addEventListener('click', () => {
+  if (!state.connected) {
+    showToast('Conecte-se primeiro para criar ou entrar em servidores.', true);
+    return;
+  }
+  el.inputNewServerName.value = '';
+  el.inputServerInviteCode.value = '';
+  openModal('modal-servers');
+  el.inputNewServerName.focus();
+});
+
+el.formCreateServer?.addEventListener('submit', (e) => {
+  e.preventDefault();
+  const name = el.inputNewServerName.value.trim();
+  if (name.length < 2) return;
+  sendWs({ type: 'create-server', name });
+  closeModal('modal-servers');
+});
+
+el.formJoinServer?.addEventListener('submit', (e) => {
+  e.preventDefault();
+  const inviteCode = el.inputServerInviteCode.value.trim();
+  if (!inviteCode) return;
+  sendWs({ type: 'join-server', inviteCode });
+  closeModal('modal-servers');
+});
+
+el.formRenameServer?.addEventListener('submit', (e) => {
+  e.preventDefault();
+  const name = el.inputRenameServerName.value.trim();
+  if (name.length < 2 || !state.renamingServerId) return;
+  sendWs({ type: 'rename-server', serverId: state.renamingServerId, name });
+  state.renamingServerId = null;
+  closeModal('modal-rename-server');
+});
+
+async function copyActiveServerInvite() {
+  if (!state.activeServer?.inviteCode) return;
+  const link = getServerInviteUrl(state.activeServer.inviteCode);
+  try {
+    await navigator.clipboard.writeText(link);
+    showToast(`Link de convite de "${state.activeServer.name}" copiado!`);
+  } catch {
+    showToast(link);
+  }
+}
+
+el.btnCopyServerInvite?.addEventListener('click', copyActiveServerInvite);
+el.btnAdminCopyInvite?.addEventListener('click', copyActiveServerInvite);
+el.btnAdminRegenInvite?.addEventListener('click', () => {
+  if (!state.activeServerId) return;
+  sendWs({ type: 'regenerate-invite', serverId: state.activeServerId });
+});
 
 el.formNewCategory?.addEventListener('submit', (e) => {
   e.preventDefault();
@@ -3462,6 +3932,8 @@ window.addEventListener('keydown', (e) => {
     [
       'modal-new-channel',
       'modal-new-category',
+      'modal-servers',
+      'modal-rename-server',
       'modal-media-viewer',
       'modal-password',
       'modal-settings',
@@ -3710,9 +4182,13 @@ async function handleDeepLinkUrl(rawUrl) {
     const parsed = new URL(rawUrl);
     const serverParam = parsed.searchParams.get('server') || '';
     const canalParam = parsed.searchParams.get('canal') || '';
+    const inviteParam = parsed.searchParams.get('convite') || parsed.searchParams.get('invite') || '';
 
     if (canalParam) {
       INITIAL_CHANNEL_ID = canalParam;
+    }
+    if (inviteParam) {
+      INITIAL_INVITE_CODE = inviteParam;
     }
 
     if (serverParam) {
@@ -3722,6 +4198,11 @@ async function handleDeepLinkUrl(rawUrl) {
       savePrefs(prefs);
 
       if (state.connected && state.serverOrigin === targetOrigin) {
+        if (inviteParam) {
+          INITIAL_INVITE_CODE = null;
+          sendWs({ type: 'join-server', inviteCode: inviteParam });
+          return;
+        }
         if (canalParam) {
           const ch = findChannelById(canalParam);
           if (ch) handleChannelClick(ch);
@@ -3735,6 +4216,9 @@ async function handleDeepLinkUrl(rawUrl) {
         state.ws.close();
       }
       await tryAutoLogin(targetOrigin);
+    } else if (inviteParam && state.connected) {
+      INITIAL_INVITE_CODE = null;
+      sendWs({ type: 'join-server', inviteCode: inviteParam });
     } else if (canalParam && state.connected) {
       const ch = findChannelById(canalParam);
       if (ch) handleChannelClick(ch);

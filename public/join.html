@@ -79,19 +79,36 @@
   <script>
     const params = new URLSearchParams(window.location.search);
     const canal = params.get('canal') || '';
+    const convite = params.get('convite') || params.get('invite') || '';
     const server = window.location.origin;
 
     const deepLink = new URL('openspeak://connect');
     deepLink.searchParams.set('server', server);
+    if (convite) deepLink.searchParams.set('convite', convite);
     if (canal) deepLink.searchParams.set('canal', canal);
 
-    const webLink = canal ? `/?canal=${encodeURIComponent(canal)}` : '/';
+    const webParams = new URLSearchParams();
+    if (convite) webParams.set('convite', convite);
+    if (canal) webParams.set('canal', canal);
+    const webLink = webParams.toString() ? `/?${webParams.toString()}` : '/';
 
     document.getElementById('btn-open-desktop').href = deepLink.toString();
     document.getElementById('btn-open-web').href = webLink;
 
-    if (canal) {
-      const pill = document.getElementById('join-channel-pill');
+    const pill = document.getElementById('join-channel-pill');
+    if (convite) {
+      pill.textContent = `Convite: ${convite}`;
+      pill.classList.remove('hidden');
+      fetch(`/api/invites/${encodeURIComponent(convite)}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (data?.ok && data.server) {
+            document.querySelector('h1').textContent = data.server.name;
+            pill.textContent = `Servidor • ${data.server.memberCount} membros • ${data.server.onlineCount} online`;
+          }
+        })
+        .catch(() => {});
+    } else if (canal) {
       pill.textContent = `Sala: #${canal}`;
       pill.classList.remove('hidden');
     }
