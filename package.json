@@ -1,6 +1,6 @@
 {
   "name": "open-speak",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Open Speak — Comunicador de voz superleve para jogos (Web + Servidor Node.js + WebRTC Opus)",
   "type": "module",
   "main": "server/index.js",

@@ -6,6 +6,9 @@ on:
     tags:
       - 'v*'
 
+permissions:
+  contents: write
+
 jobs:
   build-windows:
     runs-on: windows-latest
@@ -32,15 +35,37 @@ jobs:
           npm ci
           npm test
 
-      - name: Build Open Speak Desktop (.exe / .msi)
+      - name: Build Open Speak Desktop Installer (.exe / .msi)
         run: npx --yes @tauri-apps/cli@2 build
 
-      - name: Upload Windows installers & portable binary
+      - name: Prepare direct installer files
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
+          $nsis = Get-ChildItem "src-tauri/target/release/bundle/nsis/*.exe" | Select-Object -First 1
+          $msi  = Get-ChildItem "src-tauri/target/release/bundle/msi/*.msi" | Select-Object -First 1
+          if ($nsis) { Copy-Item $nsis.FullName "release-assets/Open-Speak-Installer.exe" }
+          if ($msi)  { Copy-Item $msi.FullName  "release-assets/Open-Speak-Installer.msi" }
+          Get-ChildItem release-assets
+
+      - name: Publish GitHub Release (direct installer download, no .zip)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v1.1.0-build-{0}', github.run_number) }}
+          name: Open Speak Desktop (${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v1.1.0-build-{0}', github.run_number) }})
+          body: |
+            ## Open Speak — Instalador para Windows
+            Baixe **`Open-Speak-Installer.exe`** abaixo e execute para instalar o Open Speak no seu PC (com ícone oficial, Push-to-Talk global, System Tray e bloqueio de janela duplicada).
+          make_latest: true
+          files: |
+            release-assets/Open-Speak-Installer.exe
+            release-assets/Open-Speak-Installer.msi
+
+      - name: Upload workflow artifact backup
         uses: actions/upload-artifact@v4
         with:
-          name: Open-Speak-Windows
+          name: Open-Speak-Windows-Installer
           path: |
-            src-tauri/target/release/open-speak-desktop.exe
-            src-tauri/target/release/bundle/nsis/*.exe
-            src-tauri/target/release/bundle/msi/*.msi
+            release-assets/Open-Speak-Installer.exe
+            release-assets/Open-Speak-Installer.msi
           if-no-files-found: error

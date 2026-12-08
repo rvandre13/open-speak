@@ -6,6 +6,7 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
 import { RoomManager } from './roomManager.js';
+import { UserStore, canMoveOrModerate, VALID_ROLES } from './userStore.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -21,6 +22,7 @@ const MIME_TYPES = {
   '.wasm': 'application/wasm',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
+  '.jpg': 'image/jpeg',
   '.ico': 'image/x-icon'
 };
 
@@ -42,6 +44,42 @@ function extractClientIp(req) {
   return req.socket?.remoteAddress || 'unknown';
 }
 
+function readJsonBody(req, maxBytes = 16 * 1024) {
+  return new Promise((resolve, reject) => {
+    let total = 0;
+    const chunks = [];
+    req.on('data', (chunk) => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        reject(new Error('BODY_TOO_LARGE'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      try {
+        const raw = Buffer.concat(chunks).toString('utf-8');
+        resolve(raw ? JSON.parse(raw) : {});
+      } catch {
+        reject(new Error('INVALID_JSON'));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function sendHttpJson(res, statusCode, payload) {
+  res.writeHead(statusCode, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Cache-Control': 'no-store'
+  });
+  res.end(JSON.stringify(payload));
+}
+
 export function loadConfig(configPath = DEFAULT_CONFIG_PATH) {
   let fileConfig = {};
   if (fs.existsSync(configPath)) {
@@ -61,11 +99,25 @@ export function loadConfig(configPath = DEFAULT_CONFIG_PATH) {
     });
   }
 
+  const usersFilePath =
+    process.env.USERS_FILE_PATH !== undefined
+      ? process.env.USERS_FILE_PATH
+      : fileConfig.usersFilePath !== undefined
+        ? fileConfig.usersFilePath
+        : 'data/users.json';
+
   return {
     serverName: process.env.SERVER_NAME || fileConfig.serverName || 'Open Speak Server',
     host: process.env.HOST || fileConfig.host || '0.0.0.0',
     port: process.env.PORT !== undefined ? Number(process.env.PORT) : (fileConfig.port ?? 3000),
     adminToken: configuredToken || `os-${crypto.randomBytes(4).toString('hex')}`,
+    inviteCode: process.env.INVITE_CODE || fileConfig.inviteCode || '',
+    sessionSecret: process.env.SESSION_SECRET || fileConfig.sessionSecret || '',
+    usersFilePath: usersFilePath ? path.resolve(ROOT_DIR, usersFilePath) : null,
+    bootstrapAdmin:
+      process.env.ADMIN_USERNAME && process.env.ADMIN_PASSWORD
+        ? { username: process.env.ADMIN_USERNAME, password: process.env.ADMIN_PASSWORD }
+        : fileConfig.bootstrapAdmin || null,
     maxUsersPerChannel: fileConfig.maxUsersPerChannel ?? 16,
     tls: fileConfig.tls || { enabled: false, certPath: '', keyPath: '' },
     iceServers,
@@ -82,23 +134,89 @@ function sendJson(ws, payload) {
 export function createOpenSpeakServer(overrides = {}) {
   const config = { ...loadConfig(), ...overrides };
   const roomManager = new RoomManager(config);
+  const userStore = new UserStore({
+    filePath: config.usersFilePath,
+    sessionSecret: config.sessionSecret,
+    adminToken: config.adminToken,
+    inviteCode: config.inviteCode,
+    bootstrapAdmin: config.bootstrapAdmin
+  });
   const socketsByUserId = new Map();
 
-  const handleHttpRequest = (req, res) => {
+  const handleHttpRequest = async (req, res) => {
     const reqUrl = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204, {
+        'Access-Control-Allow-Origin': '*',
+        'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+        'Access-Control-Allow-Methods': 'GET, POST, OPTIONS'
+      });
+      res.end();
+      return;
+    }
 
     if (reqUrl.pathname === '/api/health') {
       const state = roomManager.getPublicState();
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(
-        JSON.stringify({
-          status: 'ok',
-          app: 'Open Speak',
-          serverName: config.serverName,
-          users: state.totalUsers,
-          channels: state.channels.length
-        })
-      );
+      sendHttpJson(res, 200, {
+        status: 'ok',
+        app: 'Open Speak',
+        serverName: config.serverName,
+        authRequired: true,
+        requireInviteCode: Boolean(config.inviteCode),
+        users: state.totalUsers,
+        channels: state.channels.length
+      });
+      return;
+    }
+
+    if (reqUrl.pathname === '/api/auth/register' && req.method === 'POST') {
+      try {
+        const body = await readJsonBody(req);
+        const result = userStore.register({
+          username: body.username,
+          password: body.password,
+          adminToken: body.adminToken,
+          inviteCode: body.inviteCode
+        });
+        if (!result.ok) {
+          sendHttpJson(res, 400, result);
+          return;
+        }
+        sendHttpJson(res, 201, result);
+      } catch {
+        sendHttpJson(res, 400, { ok: false, code: 'BAD_REQUEST', error: 'Requisição inválida.' });
+      }
+      return;
+    }
+
+    if (reqUrl.pathname === '/api/auth/login' && req.method === 'POST') {
+      try {
+        const body = await readJsonBody(req);
+        const result = userStore.login({
+          username: body.username,
+          password: body.password
+        });
+        if (!result.ok) {
+          sendHttpJson(res, 401, result);
+          return;
+        }
+        sendHttpJson(res, 200, result);
+      } catch {
+        sendHttpJson(res, 400, { ok: false, code: 'BAD_REQUEST', error: 'Requisição inválida.' });
+      }
+      return;
+    }
+
+    if (reqUrl.pathname === '/api/auth/me' && req.method === 'GET') {
+      const authHeader = req.headers.authorization || '';
+      const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      const user = userStore.verifySessionToken(token);
+      if (!user) {
+        sendHttpJson(res, 401, { ok: false, code: 'INVALID_SESSION', error: 'Sessão expirada.' });
+        return;
+      }
+      sendHttpJson(res, 200, { ok: true, user });
       return;
     }
 
@@ -222,11 +340,24 @@ export function createOpenSpeakServer(overrides = {}) {
 
       if (msg.type === 'hello') {
         if (!userId) {
+          const account = userStore.verifySessionToken(msg.token);
+          if (!account) {
+            sendJson(ws, {
+              type: 'error',
+              code: 'AUTH_REQUIRED',
+              message: 'Sessão inválida ou expirada. Faça login novamente.'
+            });
+            ws.close(4002, 'Auth required');
+            return;
+          }
+
           userId = crypto.randomBytes(6).toString('hex');
           socketsByUserId.set(userId, ws);
 
-          const joined = roomManager.addUser(userId, msg.nickname, {
+          const joined = roomManager.addUser(userId, account.username, {
             ip: clientIp,
+            username: account.username,
+            role: account.role,
             channelId: typeof msg.channelId === 'string' ? msg.channelId : null,
             password: typeof msg.password === 'string' ? msg.password : ''
           });
@@ -234,6 +365,8 @@ export function createOpenSpeakServer(overrides = {}) {
           sendJson(ws, {
             type: 'welcome',
             userId,
+            username: account.username,
+            role: account.role,
             serverName: config.serverName,
             iceServers: config.iceServers,
             currentChannelId: joined.channelId,
@@ -249,15 +382,12 @@ export function createOpenSpeakServer(overrides = {}) {
             userId
           );
           broadcastState();
-        } else if (msg.nickname) {
-          const updated = roomManager.updateNickname(userId, msg.nickname);
-          if (updated) broadcastState();
         }
         return;
       }
 
       if (!userId) {
-        sendJson(ws, { type: 'error', code: 'NOT_AUTHENTICATED', message: 'Envie hello primeiro.' });
+        sendJson(ws, { type: 'error', code: 'NOT_AUTHENTICATED', message: 'Faça login primeiro.' });
         return;
       }
 
@@ -391,6 +521,10 @@ export function createOpenSpeakServer(overrides = {}) {
             });
             return;
           }
+          const currentUser = roomManager.getUser(userId);
+          if (currentUser?.username) {
+            userStore.setRole(currentUser.username, 'admin');
+          }
           const promoted = roomManager.setUserRole(userId, 'admin');
           sendJson(ws, { type: 'admin-auth', ok: true, role: promoted?.role || 'admin' });
           broadcastState();
@@ -399,110 +533,34 @@ export function createOpenSpeakServer(overrides = {}) {
 
         case 'admin-action': {
           const actor = roomManager.getUser(userId);
-          if (!actor || actor.role !== 'admin') {
+          if (!actor || (actor.role !== 'admin' && actor.role !== 'mod')) {
             sendJson(ws, {
               type: 'error',
               code: 'FORBIDDEN',
-              message: 'Apenas administradores podem executar esta ação.'
+              message: 'Apenas administradores ou moderadores podem executar esta ação.'
             });
             return;
           }
 
           const action = msg.action;
 
-          if (action === 'kick') {
+          // Ações permitidas a Admin e Moderador (com hierarquia estrita: mod NUNCA atua sobre admin ou outro mod)
+          if (action === 'move') {
             const targetId = msg.targetUserId;
-            if (!targetId || targetId === userId) {
-              sendJson(ws, { type: 'error', code: 'INVALID_TARGET', message: 'Alvo inválido para kick.' });
-              return;
-            }
-            const targetWs = socketsByUserId.get(targetId);
-            const targetUser = roomManager.getUser(targetId);
-            if (!targetWs || !targetUser) {
-              sendJson(ws, { type: 'error', code: 'USER_NOT_FOUND', message: 'Usuário não encontrado.' });
-              return;
-            }
-            const reason =
-              typeof msg.reason === 'string' && msg.reason.trim()
-                ? msg.reason.trim().slice(0, 120)
-                : 'Removido por um administrador.';
-
-            sendJson(targetWs, { type: 'kicked', reason, by: actor.nickname });
-            targetWs.close(4001, 'Kicked by admin');
-            break;
-          }
-
-          if (action === 'ban') {
-            const targetId = msg.targetUserId;
-            if (!targetId || targetId === userId) {
-              sendJson(ws, { type: 'error', code: 'INVALID_TARGET', message: 'Alvo inválido para ban.' });
-              return;
-            }
-            const targetUser = roomManager.getUser(targetId);
-            const targetIp = roomManager.getUserIp(targetId);
-            if (!targetUser || !targetIp) {
-              sendJson(ws, { type: 'error', code: 'USER_NOT_FOUND', message: 'Usuário não encontrado.' });
-              return;
-            }
-            const reason =
-              typeof msg.reason === 'string' && msg.reason.trim()
-                ? msg.reason.trim().slice(0, 120)
-                : 'Banido por um administrador.';
-
-            roomManager.banIp(targetIp, {
-              nickname: targetUser.nickname,
-              reason,
-              by: actor.nickname
-            });
-
-            // Desconecta todas as sessões daquele IP banido (exceto o próprio admin em testes localhost)
-            for (const [uid, sock] of socketsByUserId.entries()) {
-              if (uid === userId) continue;
-              if (roomManager.getUserIp(uid) === targetIp) {
-                sendJson(sock, { type: 'banned', reason, by: actor.nickname });
-                sock.close(4003, 'Banned by admin');
-              }
-            }
-            sendJson(ws, { type: 'bans-list', bans: roomManager.listBans() });
-            break;
-          }
-
-          if (action === 'list-bans') {
-            sendJson(ws, { type: 'bans-list', bans: roomManager.listBans() });
-            break;
-          }
-
-          if (action === 'unban') {
-            const ip = typeof msg.ip === 'string' ? msg.ip.trim() : '';
-            roomManager.unbanIp(ip);
-            sendJson(ws, { type: 'bans-list', bans: roomManager.listBans() });
-            break;
-          }
-
-          if (action === 'server-mute') {
-            const targetId = msg.targetUserId;
+            const targetChannelId = msg.targetChannelId;
             const targetUser = roomManager.getUser(targetId);
             if (!targetUser) {
               sendJson(ws, { type: 'error', code: 'USER_NOT_FOUND', message: 'Usuário não encontrado.' });
               return;
             }
-            const nextMuted = typeof msg.value === 'boolean' ? msg.value : !targetUser.serverMuted;
-            roomManager.setServerMuted(targetId, nextMuted);
-            const targetWs = socketsByUserId.get(targetId);
-            if (targetWs) {
-              sendJson(targetWs, {
-                type: 'server-muted',
-                serverMuted: nextMuted,
-                by: actor.nickname
+            if (!canMoveOrModerate(actor.role, targetUser.role)) {
+              sendJson(ws, {
+                type: 'error',
+                code: 'FORBIDDEN',
+                message: 'Moderadores não podem mover administradores ou outros moderadores.'
               });
+              return;
             }
-            broadcastState();
-            break;
-          }
-
-          if (action === 'move') {
-            const targetId = msg.targetUserId;
-            const targetChannelId = msg.targetChannelId;
             const moveRes = roomManager.joinChannel(targetId, targetChannelId, '', { bypassPassword: true });
             if (!moveRes.ok) {
               sendJson(ws, { type: 'error', code: moveRes.code, message: moveRes.error });
@@ -535,24 +593,28 @@ export function createOpenSpeakServer(overrides = {}) {
             break;
           }
 
-          if (action === 'set-role') {
+          if (action === 'server-mute') {
             const targetId = msg.targetUserId;
-            if (!targetId || targetId === userId) {
-              sendJson(ws, { type: 'error', code: 'INVALID_TARGET', message: 'Alvo inválido.' });
-              return;
-            }
-            const nextRole = msg.value === 'admin' ? 'admin' : 'user';
-            const updated = roomManager.setUserRole(targetId, nextRole);
-            if (!updated) {
+            const targetUser = roomManager.getUser(targetId);
+            if (!targetUser) {
               sendJson(ws, { type: 'error', code: 'USER_NOT_FOUND', message: 'Usuário não encontrado.' });
               return;
             }
+            if (!canMoveOrModerate(actor.role, targetUser.role)) {
+              sendJson(ws, {
+                type: 'error',
+                code: 'FORBIDDEN',
+                message: 'Moderadores não podem mutar administradores ou outros moderadores.'
+              });
+              return;
+            }
+            const nextMuted = typeof msg.value === 'boolean' ? msg.value : !targetUser.serverMuted;
+            roomManager.setServerMuted(targetId, nextMuted);
             const targetWs = socketsByUserId.get(targetId);
             if (targetWs) {
               sendJson(targetWs, {
-                type: 'admin-auth',
-                ok: true,
-                role: updated.role,
+                type: 'server-muted',
+                serverMuted: nextMuted,
                 by: actor.nickname
               });
             }
@@ -560,8 +622,51 @@ export function createOpenSpeakServer(overrides = {}) {
             break;
           }
 
+          if (action === 'kick') {
+            const targetId = msg.targetUserId;
+            if (!targetId || targetId === userId) {
+              sendJson(ws, { type: 'error', code: 'INVALID_TARGET', message: 'Alvo inválido para kick.' });
+              return;
+            }
+            const targetWs = socketsByUserId.get(targetId);
+            const targetUser = roomManager.getUser(targetId);
+            if (!targetWs || !targetUser) {
+              sendJson(ws, { type: 'error', code: 'USER_NOT_FOUND', message: 'Usuário não encontrado.' });
+              return;
+            }
+            if (!canMoveOrModerate(actor.role, targetUser.role)) {
+              sendJson(ws, {
+                type: 'error',
+                code: 'FORBIDDEN',
+                message: 'Moderadores não podem kickar administradores ou outros moderadores.'
+              });
+              return;
+            }
+            const reason =
+              typeof msg.reason === 'string' && msg.reason.trim()
+                ? msg.reason.trim().slice(0, 120)
+                : 'Removido da sala.';
+
+            sendJson(targetWs, { type: 'kicked', reason, by: actor.nickname });
+            targetWs.close(4001, 'Kicked');
+            break;
+          }
+
           if (action === 'delete-channel') {
             const targetChannelId = msg.targetChannelId;
+            const targetChannel = roomManager.channels.get(targetChannelId);
+            if (!targetChannel) {
+              sendJson(ws, { type: 'error', code: 'CHANNEL_NOT_FOUND', message: 'Canal não encontrado.' });
+              return;
+            }
+            if (actor.role === 'mod' && targetChannel.permanent) {
+              sendJson(ws, {
+                type: 'error',
+                code: 'FORBIDDEN',
+                message: 'Moderadores só podem remover salas temporárias.'
+              });
+              return;
+            }
             const delRes = roomManager.deleteChannel(targetChannelId);
             if (!delRes.ok) {
               sendJson(ws, { type: 'error', code: delRes.code, message: delRes.error });
@@ -582,6 +687,144 @@ export function createOpenSpeakServer(overrides = {}) {
                 });
               }
             }
+            break;
+          }
+
+          // Ações EXCLUSIVAS de Administrador (Mod nunca tem acesso!)
+          if (actor.role !== 'admin') {
+            sendJson(ws, {
+              type: 'error',
+              code: 'FORBIDDEN',
+              message: 'Apenas administradores podem executar esta ação.'
+            });
+            return;
+          }
+
+          if (action === 'set-role') {
+            const nextRole = msg.value;
+            if (!VALID_ROLES.has(nextRole)) {
+              sendJson(ws, { type: 'error', code: 'INVALID_ROLE', message: 'Cargo inválido.' });
+              return;
+            }
+
+            let targetUsername = typeof msg.username === 'string' ? msg.username.trim() : '';
+            if (!targetUsername && msg.targetUserId) {
+              const onlineTarget = roomManager.getUser(msg.targetUserId);
+              if (onlineTarget) targetUsername = onlineTarget.username;
+            }
+            if (!targetUsername) {
+              sendJson(ws, { type: 'error', code: 'USER_NOT_FOUND', message: 'Usuário não encontrado.' });
+              return;
+            }
+            if (targetUsername.toLowerCase() === actor.username.toLowerCase()) {
+              sendJson(ws, {
+                type: 'error',
+                code: 'INVALID_TARGET',
+                message: 'Você não pode alterar seu próprio cargo.'
+              });
+              return;
+            }
+
+            const storeRes = userStore.setRole(targetUsername, nextRole);
+            if (!storeRes.ok) {
+              sendJson(ws, { type: 'error', code: storeRes.code, message: storeRes.error });
+              return;
+            }
+
+            const onlineMatches = roomManager.findUsersByUsername(targetUsername);
+            for (const u of onlineMatches) {
+              roomManager.setUserRole(u.id, nextRole);
+              const targetWs = socketsByUserId.get(u.id);
+              if (targetWs) {
+                sendJson(targetWs, {
+                  type: 'admin-auth',
+                  ok: true,
+                  role: nextRole,
+                  by: actor.nickname
+                });
+              }
+            }
+
+            broadcastState();
+            sendJson(ws, { type: 'accounts-list', accounts: userStore.listAccounts() });
+            break;
+          }
+
+          if (action === 'list-accounts') {
+            sendJson(ws, { type: 'accounts-list', accounts: userStore.listAccounts() });
+            break;
+          }
+
+          if (action === 'delete-account') {
+            const targetUsername = typeof msg.username === 'string' ? msg.username.trim() : '';
+            if (!targetUsername || targetUsername.toLowerCase() === actor.username.toLowerCase()) {
+              sendJson(ws, { type: 'error', code: 'INVALID_TARGET', message: 'Conta inválida para remoção.' });
+              return;
+            }
+            const del = userStore.deleteAccount(targetUsername);
+            if (!del.ok) {
+              sendJson(ws, { type: 'error', code: del.code, message: del.error });
+              return;
+            }
+            const onlineMatches = roomManager.findUsersByUsername(targetUsername);
+            for (const u of onlineMatches) {
+              const sock = socketsByUserId.get(u.id);
+              if (sock) {
+                sendJson(sock, {
+                  type: 'kicked',
+                  reason: 'Sua conta foi removida pelo administrador.',
+                  by: actor.nickname
+                });
+                sock.close(4001, 'Account deleted');
+              }
+            }
+            sendJson(ws, { type: 'accounts-list', accounts: userStore.listAccounts() });
+            break;
+          }
+
+          if (action === 'ban') {
+            const targetId = msg.targetUserId;
+            if (!targetId || targetId === userId) {
+              sendJson(ws, { type: 'error', code: 'INVALID_TARGET', message: 'Alvo inválido para ban.' });
+              return;
+            }
+            const targetUser = roomManager.getUser(targetId);
+            const targetIp = roomManager.getUserIp(targetId);
+            if (!targetUser || !targetIp) {
+              sendJson(ws, { type: 'error', code: 'USER_NOT_FOUND', message: 'Usuário não encontrado.' });
+              return;
+            }
+            const reason =
+              typeof msg.reason === 'string' && msg.reason.trim()
+                ? msg.reason.trim().slice(0, 120)
+                : 'Banido por um administrador.';
+
+            roomManager.banIp(targetIp, {
+              nickname: targetUser.nickname,
+              reason,
+              by: actor.nickname
+            });
+
+            for (const [uid, sock] of socketsByUserId.entries()) {
+              if (uid === userId) continue;
+              if (roomManager.getUserIp(uid) === targetIp) {
+                sendJson(sock, { type: 'banned', reason, by: actor.nickname });
+                sock.close(4003, 'Banned by admin');
+              }
+            }
+            sendJson(ws, { type: 'bans-list', bans: roomManager.listBans() });
+            break;
+          }
+
+          if (action === 'list-bans') {
+            sendJson(ws, { type: 'bans-list', bans: roomManager.listBans() });
+            break;
+          }
+
+          if (action === 'unban') {
+            const ip = typeof msg.ip === 'string' ? msg.ip.trim() : '';
+            roomManager.unbanIp(ip);
+            sendJson(ws, { type: 'bans-list', bans: roomManager.listBans() });
             break;
           }
 
@@ -659,7 +902,7 @@ export function createOpenSpeakServer(overrides = {}) {
     await new Promise((resolve) => server.close(resolve));
   }
 
-  return { server, wss, roomManager, config, start, close };
+  return { server, wss, roomManager, userStore, config, start, close };
 }
 
 const isMainModule =
@@ -672,6 +915,9 @@ if (isMainModule) {
     .then(({ url, host, port }) => {
       console.log(`🎙️  Open Speak rodando em ${url} (bind ${host}:${port})`);
       console.log(`🛡️  Token de Administrador: ${app.config.adminToken}`);
+      if (app.config.inviteCode) {
+        console.log(`🔒 Código de Convite ativo para cadastro`);
+      }
     })
     .catch((err) => {
       console.error('Erro ao iniciar Open Speak:', err);

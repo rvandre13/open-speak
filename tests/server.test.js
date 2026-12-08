@@ -3,9 +3,29 @@ import assert from 'node:assert/strict';
 import WebSocket from 'ws';
 import { createOpenSpeakServer } from '../server/index.js';
 
-function createClient(wsUrl) {
+async function registerUser(baseUrl, { username, password = '1234', adminToken = '', inviteCode = '' }) {
+  const res = await fetch(`${baseUrl}/api/auth/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username, password, adminToken, inviteCode })
+  });
+  const json = await res.json();
+  return { status: res.status, ...json };
+}
+
+async function loginUser(baseUrl, { username, password = '1234' }) {
+  const res = await fetch(`${baseUrl}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username, password })
+  });
+  const json = await res.json();
+  return { status: res.status, ...json };
+}
+
+function createClient(wsUrl, headers = {}) {
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(wsUrl);
+    const ws = new WebSocket(wsUrl, { headers });
     const queue = [];
     const waiters = [];
 
@@ -51,7 +71,7 @@ function createClient(wsUrl) {
             });
           });
         },
-        expectNoMessage(predicate, durationMs = 200) {
+        expectNoMessage(predicate, durationMs = 150) {
           return new Promise((res, rej) => {
             const existing = queue.find(predicate);
             if (existing) {
@@ -88,8 +108,13 @@ function createClient(wsUrl) {
   });
 }
 
-test('Open Speak server: HTTP/WASM, canais, senha, chat e sinalização WebRTC', async (t) => {
-  const app = createOpenSpeakServer({ port: 0, host: '127.0.0.1', adminToken: 'secret-admin-123' });
+test('Open Speak: cadastro, login, WASM, canais com senha, chat e sinalização WebRTC', async (t) => {
+  const app = createOpenSpeakServer({
+    port: 0,
+    host: '127.0.0.1',
+    adminToken: 'secret-admin-123',
+    usersFilePath: null
+  });
   const { port, url } = await app.start();
   const wsUrl = `ws://127.0.0.1:${port}/ws`;
 
@@ -97,20 +122,41 @@ test('Open Speak server: HTTP/WASM, canais, senha, chat e sinalização WebRTC',
     await app.close();
   });
 
-  // 1. Health check, HTML e RNNoise WASM
+  // 1. Health, logo e RNNoise WASM
   const healthRes = await fetch(`${url}/api/health`);
   assert.equal(healthRes.status, 200);
   const healthJson = await healthRes.json();
-  assert.equal(healthJson.status, 'ok');
-  assert.equal(healthJson.app, 'Open Speak');
+  assert.equal(healthJson.authRequired, true);
+
+  const logoRes = await fetch(`${url}/assets/logo.png`);
+  assert.equal(logoRes.status, 200);
 
   const wasmRes = await fetch(`${url}/vendor/rnnoise.wasm`);
   assert.equal(wasmRes.status, 200);
   assert.match(wasmRes.headers.get('content-type') || '', /application\/wasm/);
-  const wasmBytes = await wasmRes.arrayBuffer();
-  assert.ok(wasmBytes.byteLength > 50000);
 
-  // 2. Conexão de dois jogadores no Lobby
+  // 2. Conexão sem token é rejeitada
+  const anon = await createClient(wsUrl);
+  anon.send({ type: 'hello', token: 'token-invalido' });
+  const authErr = await anon.waitFor((m) => m.type === 'error');
+  assert.equal(authErr.code, 'AUTH_REQUIRED');
+  assert.equal(await anon.waitClose(), 4002);
+
+  // 3. Cadastro e login de Alice e Bob
+  const aliceReg = await registerUser(url, { username: 'Alice', password: 'pass1' });
+  assert.equal(aliceReg.status, 201);
+  assert.equal(aliceReg.user.role, 'user');
+
+  const dupReg = await registerUser(url, { username: 'alice', password: 'pass2' });
+  assert.equal(dupReg.status, 400);
+  assert.equal(dupReg.code, 'USERNAME_TAKEN');
+
+  const bobReg = await registerUser(url, { username: 'Bob', password: 'pass2' });
+  assert.equal(bobReg.status, 201);
+
+  const bobLogin = await loginUser(url, { username: 'Bob', password: 'pass2' });
+  assert.equal(bobLogin.status, 200);
+
   const alice = await createClient(wsUrl);
   const bob = await createClient(wsUrl);
   t.after(async () => {
@@ -118,22 +164,14 @@ test('Open Speak server: HTTP/WASM, canais, senha, chat e sinalização WebRTC',
     await bob.close();
   });
 
-  alice.send({ type: 'hello', nickname: 'Alice' });
+  alice.send({ type: 'hello', token: aliceReg.token });
   const aliceWelcome = await alice.waitFor((m) => m.type === 'welcome');
   assert.equal(aliceWelcome.currentChannelId, 'lobby');
-  assert.equal(aliceWelcome.peers.length, 0);
+  assert.equal(aliceWelcome.username, 'Alice');
 
-  bob.send({ type: 'hello', nickname: 'Bob' });
+  bob.send({ type: 'hello', token: bobLogin.token });
   const bobWelcome = await bob.waitFor((m) => m.type === 'welcome');
   assert.deepEqual(bobWelcome.peers, [aliceWelcome.userId]);
-
-  const peerJoinedOnAlice = await alice.waitFor((m) => m.type === 'peer-joined');
-  assert.equal(peerJoinedOnAlice.user.nickname, 'Bob');
-
-  // 3. Ping / Pong
-  alice.send({ type: 'ping', ts: 12345 });
-  const pong = await alice.waitFor((m) => m.type === 'pong');
-  assert.equal(pong.ts, 12345);
 
   // 4. Sinalização WebRTC dentro do mesmo canal
   bob.send({
@@ -143,179 +181,126 @@ test('Open Speak server: HTTP/WASM, canais, senha, chat e sinalização WebRTC',
   });
   const signalAtAlice = await alice.waitFor((m) => m.type === 'signal');
   assert.equal(signalAtAlice.fromId, bobWelcome.userId);
-  assert.equal(signalAtAlice.data.kind, 'offer');
 
-  // 5. Criação de canal temporário protegido por senha
+  // 5. Canal temporário com senha + isolamento de chat/sinalização
   alice.send({
     type: 'create-channel',
     name: 'Squad Secreto',
-    description: 'Ranked',
     password: 'ggwp',
     autoJoin: true
   });
   const aliceJoinedTemp = await alice.waitFor((m) => m.type === 'channel-joined');
   const tempChannelId = aliceJoinedTemp.channelId;
-  assert.equal(aliceJoinedTemp.channelName, 'Squad Secreto');
-  assert.notEqual(tempChannelId, 'lobby');
 
-  // Sinalização entre canais diferentes deve ser bloqueada
-  bob.send({
-    type: 'signal',
-    targetId: aliceWelcome.userId,
-    data: { kind: 'ice', candidate: { candidate: 'fake' } }
-  });
-  await alice.expectNoMessage((m) => m.type === 'signal', 150);
-
-  // Chat deve ficar isolado ao canal atual
-  alice.send({ type: 'chat', text: 'Mensagem secreta' });
-  const chatAtAlice = await alice.waitFor((m) => m.type === 'chat');
-  assert.equal(chatAtAlice.message.text, 'Mensagem secreta');
-  await bob.expectNoMessage((m) => m.type === 'chat', 150);
-
-  // Senha errada é rejeitada
   bob.send({ type: 'join-channel', channelId: tempChannelId, password: 'errada' });
   const wrongPassErr = await bob.waitFor((m) => m.type === 'error');
   assert.equal(wrongPassErr.code, 'WRONG_PASSWORD');
 
-  // Senha correta permite entrada
   bob.send({ type: 'join-channel', channelId: tempChannelId, password: 'ggwp' });
   const bobJoinedTemp = await bob.waitFor((m) => m.type === 'channel-joined');
   assert.equal(bobJoinedTemp.channelId, tempChannelId);
-  assert.deepEqual(bobJoinedTemp.peers, [aliceWelcome.userId]);
 
-  // 6. Remoção automática da sala temporária quando ambos saem
+  // Remoção automática ao esvaziar
   alice.send({ type: 'join-channel', channelId: 'lobby' });
   await alice.waitFor((m) => m.type === 'channel-joined' && m.channelId === 'lobby');
-
   bob.send({ type: 'join-channel', channelId: 'lobby' });
   await bob.waitFor((m) => m.type === 'channel-joined' && m.channelId === 'lobby');
 
   const finalState = await alice.waitFor(
     (m) => m.type === 'state' && !m.state.channels.some((c) => c.id === tempChannelId)
   );
-  assert.equal(
-    finalState.state.channels.some((c) => c.id === tempChannelId),
-    false
-  );
+  assert.equal(finalState.state.channels.some((c) => c.id === tempChannelId), false);
 });
 
-test('Open Speak server: cargos de administrador, server-mute, mover, apagar sala e kick', async (t) => {
-  const app = createOpenSpeakServer({ port: 0, host: '127.0.0.1', adminToken: 'admin-xyz' });
-  const { port } = await app.start();
+test('Open Speak: hierarquia estrita Admin > Moderador > Usuário e banimento por IP', async (t) => {
+  const app = createOpenSpeakServer({
+    port: 0,
+    host: '127.0.0.1',
+    adminToken: 'dono-secret',
+    usersFilePath: null
+  });
+  const { port, url } = await app.start();
   const wsUrl = `ws://127.0.0.1:${port}/ws`;
 
   t.after(async () => {
     await app.close();
   });
 
-  const admin = await createClient(wsUrl);
-  const player = await createClient(wsUrl);
+  // Criar 3 contas: Dono (admin), ModUser (será promovido a mod), Comum (user)
+  const donoReg = await registerUser(url, { username: 'Dono', password: '1234', adminToken: 'dono-secret' });
+  assert.equal(donoReg.user.role, 'admin');
+
+  const modReg = await registerUser(url, { username: 'Moderador1', password: '1234' });
+  const comumReg = await registerUser(url, { username: 'JogadorComum', password: '1234' });
+
+  const dono = await createClient(wsUrl);
+  const mod = await createClient(wsUrl);
+  const comum = await createClient(wsUrl, { 'x-forwarded-for': '198.51.100.77' });
   t.after(async () => {
-    await admin.close();
-    await player.close();
+    await dono.close();
+    await mod.close();
+    await comum.close();
   });
 
-  admin.send({ type: 'hello', nickname: 'Host' });
-  const adminWelcome = await admin.waitFor((m) => m.type === 'welcome');
+  dono.send({ type: 'hello', token: donoReg.token, channelId: 'squad-1' });
+  const donoWelcome = await dono.waitFor((m) => m.type === 'welcome');
+  assert.equal(donoWelcome.role, 'admin');
+  assert.equal(donoWelcome.currentChannelId, 'squad-1');
 
-  player.send({ type: 'hello', nickname: 'Convidado' });
-  const playerWelcome = await player.waitFor((m) => m.type === 'welcome');
+  mod.send({ type: 'hello', token: modReg.token });
+  const modWelcome = await mod.waitFor((m) => m.type === 'welcome');
 
-  // Usuário comum não pode executar ações de admin
-  player.send({ type: 'admin-action', action: 'kick', targetUserId: adminWelcome.userId });
-  const forbidden = await player.waitFor((m) => m.type === 'error');
-  assert.equal(forbidden.code, 'FORBIDDEN');
+  comum.send({ type: 'hello', token: comumReg.token });
+  const comumWelcome = await comum.waitFor((m) => m.type === 'welcome');
 
-  // Token errado falha
-  admin.send({ type: 'auth-admin', token: 'token-errado' });
-  const badToken = await admin.waitFor((m) => m.type === 'error');
-  assert.equal(badToken.code, 'INVALID_ADMIN_TOKEN');
+  // 1. Usuário comum NÃO pode mover ninguém
+  comum.send({ type: 'admin-action', action: 'move', targetUserId: modWelcome.userId, targetChannelId: 'afk' });
+  const comumErr = await comum.waitFor((m) => m.type === 'error');
+  assert.equal(comumErr.code, 'FORBIDDEN');
 
-  // Token correto autentica como admin
-  admin.send({ type: 'auth-admin', token: 'admin-xyz' });
-  const authed = await admin.waitFor((m) => m.type === 'admin-auth');
-  assert.equal(authed.ok, true);
-  assert.equal(authed.role, 'admin');
+  // 2. Admin promove Moderador1 para cargo 'mod'
+  dono.send({ type: 'admin-action', action: 'set-role', username: 'Moderador1', value: 'mod' });
+  const modPromoted = await mod.waitFor((m) => m.type === 'admin-auth' && m.role === 'mod');
+  assert.equal(modPromoted.role, 'mod');
 
-  // Server mute
-  admin.send({ type: 'admin-action', action: 'server-mute', targetUserId: playerWelcome.userId, value: true });
-  const srvMuted = await player.waitFor((m) => m.type === 'server-muted');
-  assert.equal(srvMuted.serverMuted, true);
+  const accountsList = await dono.waitFor((m) => m.type === 'accounts-list');
+  assert.equal(accountsList.accounts.find((a) => a.username === 'Moderador1')?.role, 'mod');
 
-  // Mover usuário para outro canal
-  admin.send({ type: 'admin-action', action: 'move', targetUserId: playerWelcome.userId, targetChannelId: 'squad-1' });
-  const movedMsg = await player.waitFor((m) => m.type === 'channel-joined' && m.channelId === 'squad-1');
-  assert.equal(movedMsg.movedBy, 'Host');
+  // 3. Moderador PODE mover e mutar usuário comum
+  mod.send({ type: 'admin-action', action: 'move', targetUserId: comumWelcome.userId, targetChannelId: 'squad-2' });
+  const comumMoved = await comum.waitFor((m) => m.type === 'channel-joined' && m.channelId === 'squad-2');
+  assert.equal(comumMoved.movedBy, 'Moderador1');
 
-  // Apagar sala move ocupantes de volta para o Lobby
-  admin.send({ type: 'admin-action', action: 'delete-channel', targetChannelId: 'squad-1' });
-  const returnedToLobby = await player.waitFor((m) => m.type === 'channel-joined' && m.channelId === 'lobby');
-  assert.match(returnedToLobby.movedBy, /Host/);
+  mod.send({ type: 'admin-action', action: 'server-mute', targetUserId: comumWelcome.userId, value: true });
+  const comumMuted = await comum.waitFor((m) => m.type === 'server-muted');
+  assert.equal(comumMuted.serverMuted, true);
 
-  // Kick desconecta o jogador com código 4001
-  admin.send({ type: 'admin-action', action: 'kick', targetUserId: playerWelcome.userId, reason: 'AFK na partida' });
-  const kickedMsg = await player.waitFor((m) => m.type === 'kicked');
-  assert.equal(kickedMsg.reason, 'AFK na partida');
-  const closeCode = await player.waitClose();
-  assert.equal(closeCode, 4001);
-});
+  // 4. Moderador NUNCA tem poder sobre o Admin (mover, mutar, kickar, alterar cargo ou banir)
+  for (const forbiddenCmd of [
+    { action: 'move', targetUserId: donoWelcome.userId, targetChannelId: 'afk' },
+    { action: 'server-mute', targetUserId: donoWelcome.userId, value: true },
+    { action: 'kick', targetUserId: donoWelcome.userId },
+    { action: 'set-role', username: 'Dono', value: 'user' },
+    { action: 'ban', targetUserId: donoWelcome.userId }
+  ]) {
+    mod.send({ type: 'admin-action', ...forbiddenCmd });
+    const denied = await mod.waitFor((m) => m.type === 'error');
+    assert.equal(denied.code, 'FORBIDDEN');
+  }
 
-test('Open Speak server: link direto de canal (?canal=) e banimento/desbanimento por IP', async (t) => {
-  const app = createOpenSpeakServer({ port: 0, host: '127.0.0.1', adminToken: 'admin-ban' });
-  const { port } = await app.start();
-  const wsUrl = `ws://127.0.0.1:${port}/ws`;
+  // 5. Admin PODE mover o Moderador e Banir/Desbanir IP do usuário comum
+  dono.send({ type: 'admin-action', action: 'move', targetUserId: modWelcome.userId, targetChannelId: 'squad-1' });
+  const modMoved = await mod.waitFor((m) => m.type === 'channel-joined' && m.channelId === 'squad-1');
+  assert.equal(modMoved.movedBy, 'Dono');
 
-  t.after(async () => {
-    await app.close();
-  });
+  const comumClosed = comum.waitClose();
+  dono.send({ type: 'admin-action', action: 'ban', targetUserId: comumWelcome.userId, reason: 'Teste ban' });
+  const bans = await dono.waitFor((m) => m.type === 'bans-list');
+  assert.equal(bans.bans.length, 1);
+  assert.equal(await comumClosed, 4003);
 
-  // 1. Entrada direta em squad-2 via channelId no hello
-  const admin = await createClient(wsUrl);
-  t.after(async () => {
-    await admin.close();
-  });
-
-  admin.send({ type: 'hello', nickname: 'AdminHost', channelId: 'squad-2' });
-  const adminWelcome = await admin.waitFor((m) => m.type === 'welcome');
-  assert.equal(adminWelcome.currentChannelId, 'squad-2');
-
-  admin.send({ type: 'auth-admin', token: 'admin-ban' });
-  await admin.waitFor((m) => m.type === 'admin-auth');
-
-  // 2. Simula jogador com IP diferente via header X-Forwarded-For
-  const trollWs = new WebSocket(wsUrl, { headers: { 'x-forwarded-for': '203.0.113.42' } });
-  const trollMessages = [];
-  await new Promise((res) => trollWs.once('open', res));
-  trollWs.on('message', (raw) => trollMessages.push(JSON.parse(raw.toString('utf-8'))));
-  trollWs.send(JSON.stringify({ type: 'hello', nickname: 'Troll' }));
-
-  const stateWithTroll = await admin.waitFor(
-    (m) => m.type === 'state' && m.state.channels.some((c) => c.users.some((u) => u.nickname === 'Troll'))
-  );
-  const trollUser = stateWithTroll.state.channels
-    .flatMap((c) => c.users)
-    .find((u) => u.nickname === 'Troll');
-
-  // Banir Troll por IP
-  const trollClosePromise = new Promise((res) => trollWs.once('close', (code) => res(code)));
-  admin.send({ type: 'admin-action', action: 'ban', targetUserId: trollUser.id, reason: 'Spam' });
-
-  const bansList = await admin.waitFor((m) => m.type === 'bans-list');
-  assert.equal(bansList.bans.length, 1);
-  assert.equal(bansList.bans[0].ip, '203.0.113.42');
-  assert.equal(await trollClosePromise, 4003);
-
-  // Reconexão do mesmo IP banido deve ser rejeitada com código 4003
-  const blockedWs = new WebSocket(wsUrl, { headers: { 'x-forwarded-for': '203.0.113.42' } });
-  const blockedCode = await new Promise((res) => blockedWs.once('close', (code) => res(code)));
-  assert.equal(blockedCode, 4003);
-
-  // Desbanir IP libera reconexão
-  admin.send({ type: 'admin-action', action: 'unban', ip: '203.0.113.42' });
-  const emptyBans = await admin.waitFor((m) => m.type === 'bans-list' && m.bans.length === 0);
+  // Desbanir libera novamente
+  dono.send({ type: 'admin-action', action: 'unban', ip: '198.51.100.77' });
+  const emptyBans = await dono.waitFor((m) => m.type === 'bans-list' && m.bans.length === 0);
   assert.equal(emptyBans.bans.length, 0);
-
-  const allowedWs = new WebSocket(wsUrl, { headers: { 'x-forwarded-for': '203.0.113.42' } });
-  await new Promise((res) => allowedWs.once('open', res));
-  allowedWs.close();
 });

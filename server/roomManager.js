@@ -64,7 +64,7 @@ export class RoomManager {
     this.defaultChannelId = this.channels.keys().next().value;
   }
 
-  addUser(id, rawNickname, { ip = 'unknown', channelId = null, password = '' } = {}) {
+  addUser(id, rawNickname, { ip = 'unknown', role = 'user', username = null, channelId = null, password = '' } = {}) {
     const nickname = sanitizeText(rawNickname, MAX_NICKNAME_LENGTH, `Jogador-${id.slice(0, 4)}`);
     let targetChannelId = this.defaultChannelId;
     let passwordRequiredChannel = null;
@@ -80,11 +80,13 @@ export class RoomManager {
       }
     }
 
+    const validRole = role === 'admin' || role === 'mod' ? role : 'user';
     const user = {
       id,
+      username: username || nickname,
       nickname,
       ip,
-      role: 'user',
+      role: validRole,
       channelId: targetChannelId,
       muted: false,
       serverMuted: false,
@@ -276,8 +278,19 @@ export class RoomManager {
   setUserRole(userId, role) {
     const user = this.users.get(userId);
     if (!user) return null;
-    user.role = role === 'admin' ? 'admin' : 'user';
+    user.role = role === 'admin' || role === 'mod' ? role : 'user';
     return this.serializeUser(user);
+  }
+
+  findUsersByUsername(username) {
+    const key = String(username || '').toLowerCase();
+    const matches = [];
+    for (const user of this.users.values()) {
+      if (String(user.username || user.nickname).toLowerCase() === key) {
+        matches.push(this.serializeUser(user));
+      }
+    }
+    return matches;
   }
 
   setServerMuted(userId, serverMuted) {
@@ -379,6 +392,7 @@ export class RoomManager {
   serializeUser(user) {
     return {
       id: user.id,
+      username: user.username || user.nickname,
       nickname: user.nickname,
       role: user.role,
       channelId: user.channelId,

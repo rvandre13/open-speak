@@ -1,5 +1,5 @@
-import { AudioEngine } from './audio.js?v=6';
-import { RtcManager } from './rtc.js?v=6';
+import { AudioEngine } from './audio.js?v=7';
+import { RtcManager } from './rtc.js?v=7';
 
 const PREFS_KEY = 'openspeak_prefs_v1';
 const IS_TAURI = Boolean(
@@ -12,6 +12,7 @@ const DEFAULT_PREFS = {
   nickname: '',
   serverUrl: '',
   bookmarks: [],
+  sessionsByServer: {},
   mode: 'vad',
   vadThreshold: 14,
   pttCode: 'KeyV',
@@ -32,18 +33,25 @@ const DEFAULT_PREFS = {
 function loadPrefs() {
   try {
     const raw = localStorage.getItem(PREFS_KEY);
-    if (!raw) return { ...DEFAULT_PREFS, bookmarks: [] };
+    if (!raw) return { ...DEFAULT_PREFS, bookmarks: [], sessionsByServer: {} };
     const parsed = JSON.parse(raw);
     return {
       ...DEFAULT_PREFS,
       ...parsed,
       bookmarks: Array.isArray(parsed.bookmarks) ? parsed.bookmarks : [],
+      sessionsByServer: { ...(parsed.sessionsByServer || {}) },
       volumesByNick: { ...(parsed.volumesByNick || {}) },
       lastNonZeroVolByNick: { ...(parsed.lastNonZeroVolByNick || {}) }
     };
   } catch {
-    return { ...DEFAULT_PREFS, bookmarks: [] };
+    return { ...DEFAULT_PREFS, bookmarks: [], sessionsByServer: {} };
   }
+}
+
+function canModerateTarget(actorRole, targetRole) {
+  if (actorRole === 'admin') return true;
+  if (actorRole === 'mod') return targetRole === 'user';
+  return false;
 }
 
 function normalizeServerOrigin(rawInput) {
@@ -99,7 +107,7 @@ const el = {
   onlineCount: document.getElementById('online-count'),
   btnResetAudio: document.getElementById('btn-reset-audio'),
   btnAdmin: document.getElementById('btn-admin'),
-  btnChangeNick: document.getElementById('btn-change-nick'),
+  btnAccount: document.getElementById('btn-account'),
 
   audioBanner: document.getElementById('audio-banner'),
   audioBannerText: document.getElementById('audio-banner-text'),
@@ -135,7 +143,19 @@ const el = {
 
   modalConnect: document.getElementById('modal-connect'),
   formConnect: document.getElementById('form-connect'),
-  inputNickname: document.getElementById('input-nickname'),
+  savedSessionBox: document.getElementById('saved-session-box'),
+  savedSessionUser: document.getElementById('saved-session-user'),
+  savedSessionServer: document.getElementById('saved-session-server'),
+  btnQuickConnect: document.getElementById('btn-quick-connect'),
+  btnForgetSession: document.getElementById('btn-forget-session'),
+  inputUsername: document.getElementById('input-username'),
+  inputPassword: document.getElementById('input-password'),
+  registerExtraFields: document.getElementById('register-extra-fields'),
+  inputRegisterAdminToken: document.getElementById('input-register-admin-token'),
+  inviteCodeField: document.getElementById('invite-code-field'),
+  inputInviteCode: document.getElementById('input-invite-code'),
+  authError: document.getElementById('auth-error'),
+  btnAuthSubmit: document.getElementById('btn-auth-submit'),
   inputServerUrl: document.getElementById('input-server-url'),
   btnSaveBookmark: document.getElementById('btn-save-bookmark'),
   bookmarksSection: document.getElementById('bookmarks-section'),
@@ -184,6 +204,9 @@ const el = {
   adminError: document.getElementById('admin-error'),
 
   modalBans: document.getElementById('modal-bans'),
+  adminTabAccounts: document.getElementById('admin-tab-accounts'),
+  adminTabBans: document.getElementById('admin-tab-bans'),
+  accountsList: document.getElementById('accounts-list'),
   bansList: document.getElementById('bans-list'),
   contextMenu: document.getElementById('context-menu'),
 
@@ -202,12 +225,16 @@ const state = {
   keepaliveWorker: null,
   releaseTabLock: null,
   sessionAdminToken: '',
+  authMode: 'login', // 'login' | 'register'
+  authToken: '',
+  username: '',
   serverOrigin: '',
   userId: null,
   role: 'user',
   currentChannelId: null,
   serverState: { channels: [], totalUsers: 0 },
   draggingUser: null,
+  accounts: [],
   bans: [],
   pendingPasswordChannel: null,
   bindingPtt: false,
@@ -326,7 +353,7 @@ function applyPrefsToAudioAndUi() {
   audio.cuesEnabled = prefs.cuesEnabled;
   audio.setMasterVolume(prefs.masterVolume / 100);
 
-  el.inputNickname.value = prefs.nickname || '';
+  el.inputUsername.value = prefs.nickname || '';
   el.inputServerUrl.value =
     prefs.serverUrl ||
     (!IS_TAURI && /^https?:$/i.test(window.location.protocol)
@@ -335,6 +362,7 @@ function applyPrefsToAudioAndUi() {
   el.sliderMasterVol.value = String(prefs.masterVolume);
   el.masterVolLabel.textContent = `${prefs.masterVolume}%`;
   renderBookmarks();
+  refreshSavedSessionBanner();
   el.sliderVad.value = String(prefs.vadThreshold);
   el.vadValueLabel.textContent = `${prefs.vadThreshold}%`;
   el.settingsVadMarker.style.left = `${prefs.vadThreshold}%`;
@@ -378,9 +406,50 @@ function updateVoiceModeLabel() {
 
 function syncAdminButton() {
   const isAdmin = state.role === 'admin';
-  el.btnAdmin.textContent = isAdmin ? 'ADMIN' : 'Admin';
+  const isMod = state.role === 'mod';
   el.btnAdmin.classList.toggle('btn-admin-active', isAdmin);
-  el.btnAdmin.title = isAdmin ? 'Você é Administrador do servidor' : 'Autenticar como Administrador';
+  el.btnAdmin.classList.toggle('btn-mod-active', isMod);
+
+  if (isAdmin) {
+    el.btnAdmin.textContent = 'ADMIN';
+    el.btnAdmin.title = 'Abrir Painel de Administração (Contas, Cargos e Banimentos)';
+  } else if (isMod) {
+    el.btnAdmin.textContent = 'MOD';
+    el.btnAdmin.title = 'Você é Moderador (pode mover, mutar e kickar usuários comuns)';
+  } else {
+    el.btnAdmin.textContent = 'Admin';
+    el.btnAdmin.title = 'Ativar conta como Administrador com código';
+  }
+}
+
+function refreshSavedSessionBanner() {
+  let origin = '';
+  try {
+    origin = normalizeServerOrigin(el.inputServerUrl.value);
+  } catch {
+    el.savedSessionBox.classList.add('hidden');
+    return;
+  }
+
+  const saved = prefs.sessionsByServer?.[origin];
+  if (saved && saved.token && saved.username) {
+    const roleLabel = saved.role === 'admin' ? 'Admin' : saved.role === 'mod' ? 'Moderador' : 'Usuário';
+    el.savedSessionUser.textContent = `${saved.username} (${roleLabel})`;
+    el.savedSessionServer.textContent = origin;
+    el.savedSessionBox.classList.remove('hidden');
+  } else {
+    el.savedSessionBox.classList.add('hidden');
+  }
+
+  // Verifica se o servidor exige código de convite no cadastro
+  fetch(`${origin}/api/health`)
+    .then((r) => (r.ok ? r.json() : null))
+    .then((data) => {
+      if (data && el.inviteCodeField) {
+        el.inviteCodeField.classList.toggle('hidden', !data.requireInviteCode);
+      }
+    })
+    .catch(() => {});
 }
 
 function showToast(message, isError = false) {
@@ -474,6 +543,7 @@ function renderBookmarks() {
 
     item.addEventListener('click', () => {
       el.inputServerUrl.value = url;
+      refreshSavedSessionBanner();
       showToast('Servidor selecionado dos favoritos.');
     });
 
@@ -504,6 +574,10 @@ function releaseTabLock() {
 
 function connectWebSocket() {
   clearTimeout(state.reconnectTimer);
+  if (!state.authToken) {
+    openModal('modal-connect');
+    return;
+  }
   if (state.ws && (state.ws.readyState === WebSocket.OPEN || state.ws.readyState === WebSocket.CONNECTING)) {
     return;
   }
@@ -528,7 +602,7 @@ function connectWebSocket() {
     acquireTabLock();
     sendWs({
       type: 'hello',
-      nickname: prefs.nickname,
+      token: state.authToken,
       channelId: state.currentChannelId || INITIAL_CHANNEL_ID
     });
     startPingLoop();
@@ -546,14 +620,25 @@ function connectWebSocket() {
       case 'welcome': {
         state.connected = true;
         state.userId = msg.userId;
-        state.role = 'user';
+        state.username = msg.username || state.username;
+        state.role = msg.role || 'user';
         state.currentChannelId = msg.currentChannelId;
         state.serverState = msg.state;
         audio.setServerMuted(false);
         rtc.setIceServers(msg.iceServers);
 
+        if (state.serverOrigin && state.authToken) {
+          prefs.sessionsByServer[state.serverOrigin] = {
+            token: state.authToken,
+            username: state.username,
+            role: state.role
+          };
+          prefs.nickname = state.username;
+          savePrefs(prefs);
+        }
+
         el.serverName.textContent = msg.serverName;
-        el.selfNickname.textContent = prefs.nickname;
+        el.selfNickname.textContent = state.username;
         setConnectionUi('online', 'Conectado');
         syncAdminButton();
         syncVoiceButtons();
@@ -619,7 +704,11 @@ function connectWebSocket() {
       }
 
       case 'admin-auth': {
-        state.role = msg.role === 'admin' ? 'admin' : 'user';
+        state.role = msg.role === 'admin' || msg.role === 'mod' ? msg.role : 'user';
+        if (state.serverOrigin && prefs.sessionsByServer[state.serverOrigin]) {
+          prefs.sessionsByServer[state.serverOrigin].role = state.role;
+          savePrefs(prefs);
+        }
         syncAdminButton();
         closeModal('modal-admin');
         renderChannelTree();
@@ -627,11 +716,23 @@ function connectWebSocket() {
           showToast(
             msg.by
               ? `Você foi promovido a Admin por ${msg.by}!`
-              : 'Admin ativo! Arraste usuários ou use o botão direito.'
+              : 'Admin ativo! Clique em ADMIN no topo para gerenciar contas e cargos.'
+          );
+        } else if (state.role === 'mod') {
+          showToast(
+            msg.by
+              ? `Você agora é Moderador (definido por ${msg.by})!`
+              : 'Cargo de Moderador ativo!'
           );
         } else {
-          showToast('Permissões de Administrador removidas.');
+          showToast('Seu cargo agora é Usuário Comum.');
         }
+        break;
+      }
+
+      case 'accounts-list': {
+        state.accounts = Array.isArray(msg.accounts) ? msg.accounts : [];
+        renderAccountsList();
         break;
       }
 
@@ -720,6 +821,16 @@ function connectWebSocket() {
           el.adminError.textContent = msg.message || 'Token inválido.';
           el.adminError.classList.remove('hidden');
           el.inputAdminToken.select();
+        } else if (msg.code === 'AUTH_REQUIRED') {
+          state.intentionalDisconnect = true;
+          state.authToken = '';
+          if (state.serverOrigin && prefs.sessionsByServer[state.serverOrigin]) {
+            delete prefs.sessionsByServer[state.serverOrigin];
+            savePrefs(prefs);
+          }
+          refreshSavedSessionBanner();
+          showToast(msg.message || 'Faça login novamente.', true);
+          openModal('modal-connect');
         } else {
           showToast(msg.message || 'Erro no servidor.', true);
         }
@@ -941,7 +1052,7 @@ function renderChannelTree() {
 
       if (dragged.userId === state.userId) {
         handleChannelClick(ch);
-      } else if (state.role === 'admin') {
+      } else if (canModerateTarget(state.role, dragged.role)) {
         sendWs({
           type: 'admin-action',
           action: 'move',
@@ -1003,7 +1114,7 @@ function renderChannelTree() {
       for (const user of ch.users) {
         const isSelf = user.id === state.userId;
         const inMyChannel = ch.id === state.currentChannelId;
-        const canDrag = isSelf || state.role === 'admin';
+        const canDrag = isSelf || canModerateTarget(state.role, user.role);
 
         const li = document.createElement('li');
         li.className = `user-row${canDrag ? ' draggable-user' : ''}`;
@@ -1016,7 +1127,7 @@ function renderChannelTree() {
             : 'Arraste para mover de sala • Botão direito para opções';
 
           li.addEventListener('dragstart', (e) => {
-            state.draggingUser = { userId: user.id, fromChannelId: ch.id };
+            state.draggingUser = { userId: user.id, role: user.role, fromChannelId: ch.id };
             li.classList.add('dragging');
             e.dataTransfer.effectAllowed = 'move';
             e.dataTransfer.setData('text/plain', user.id);
@@ -1066,6 +1177,11 @@ function renderChannelTree() {
           adminTag.className = 'admin-badge';
           adminTag.textContent = 'ADMIN';
           uLeft.appendChild(adminTag);
+        } else if (user.role === 'mod') {
+          const modTag = document.createElement('span');
+          modTag.className = 'mod-badge';
+          modTag.textContent = 'MOD';
+          uLeft.appendChild(modTag);
         }
 
         if (isSelf) {
@@ -1191,6 +1307,11 @@ function openUserContextMenu(user, channel, x, y) {
     tag.className = 'admin-badge';
     tag.textContent = 'ADMIN';
     header.appendChild(tag);
+  } else if (user.role === 'mod') {
+    const tag = document.createElement('span');
+    tag.className = 'mod-badge';
+    tag.textContent = 'MOD';
+    header.appendChild(tag);
   }
   frag.appendChild(header);
 
@@ -1246,15 +1367,15 @@ function openUserContextMenu(user, channel, x, y) {
   });
   frag.appendChild(btnLocalMute);
 
-  // Opções de Administrador
-  if (state.role === 'admin') {
+  // Opções de Moderação / Administração (hierarquia rígida: Mod NUNCA tem poder sobre Admin ou outro Mod)
+  if (canModerateTarget(state.role, user.role)) {
     const div1 = document.createElement('div');
     div1.className = 'ctx-divider';
     frag.appendChild(div1);
 
     const secLabel = document.createElement('div');
     secLabel.className = 'ctx-section-label';
-    secLabel.textContent = 'Administração';
+    secLabel.textContent = state.role === 'admin' ? 'Administração' : 'Moderação';
     frag.appendChild(secLabel);
 
     if (channel.id !== state.currentChannelId && state.currentChannelId) {
@@ -1289,20 +1410,37 @@ function openUserContextMenu(user, channel, x, y) {
     });
     frag.appendChild(btnSrvMute);
 
-    const btnRole = document.createElement('button');
-    btnRole.type = 'button';
-    btnRole.className = 'ctx-item';
-    btnRole.textContent = user.role === 'admin' ? 'Remover Admin' : 'Promover a Admin';
-    btnRole.addEventListener('click', () => {
-      sendWs({
-        type: 'admin-action',
-        action: 'set-role',
-        targetUserId: user.id,
-        value: user.role === 'admin' ? 'user' : 'admin'
+    if (state.role === 'admin') {
+      const btnModRole = document.createElement('button');
+      btnModRole.type = 'button';
+      btnModRole.className = 'ctx-item';
+      btnModRole.textContent = user.role === 'mod' ? 'Rebaixar para Usuário' : 'Tornar Moderador';
+      btnModRole.addEventListener('click', () => {
+        sendWs({
+          type: 'admin-action',
+          action: 'set-role',
+          targetUserId: user.id,
+          value: user.role === 'mod' ? 'user' : 'mod'
+        });
+        closeContextMenu();
       });
-      closeContextMenu();
-    });
-    frag.appendChild(btnRole);
+      frag.appendChild(btnModRole);
+
+      const btnAdminRole = document.createElement('button');
+      btnAdminRole.type = 'button';
+      btnAdminRole.className = 'ctx-item';
+      btnAdminRole.textContent = user.role === 'admin' ? 'Remover Admin' : 'Promover a Admin';
+      btnAdminRole.addEventListener('click', () => {
+        sendWs({
+          type: 'admin-action',
+          action: 'set-role',
+          targetUserId: user.id,
+          value: user.role === 'admin' ? 'user' : 'admin'
+        });
+        closeContextMenu();
+      });
+      frag.appendChild(btnAdminRole);
+    }
 
     const div2 = document.createElement('div');
     div2.className = 'ctx-divider';
@@ -1317,27 +1455,29 @@ function openUserContextMenu(user, channel, x, y) {
         type: 'admin-action',
         action: 'kick',
         targetUserId: user.id,
-        reason: 'Removido pelo administrador'
+        reason: state.role === 'admin' ? 'Removido pelo administrador' : 'Removido pelo moderador'
       });
       closeContextMenu();
     });
     frag.appendChild(btnKick);
 
-    const btnBan = document.createElement('button');
-    btnBan.type = 'button';
-    btnBan.className = 'ctx-item danger';
-    btnBan.textContent = 'Banir do servidor (IP)';
-    btnBan.addEventListener('click', () => {
-      sendWs({
-        type: 'admin-action',
-        action: 'ban',
-        targetUserId: user.id,
-        reason: 'Banido pelo administrador'
+    if (state.role === 'admin') {
+      const btnBan = document.createElement('button');
+      btnBan.type = 'button';
+      btnBan.className = 'ctx-item danger';
+      btnBan.textContent = 'Banir do servidor (IP)';
+      btnBan.addEventListener('click', () => {
+        sendWs({
+          type: 'admin-action',
+          action: 'ban',
+          targetUserId: user.id,
+          reason: 'Banido pelo administrador'
+        });
+        showToast(`${user.nickname} foi banido do servidor.`);
+        closeContextMenu();
       });
-      showToast(`${user.nickname} foi banido do servidor.`);
-      closeContextMenu();
-    });
-    frag.appendChild(btnBan);
+      frag.appendChild(btnBan);
+    }
   }
 
   el.contextMenu.replaceChildren(frag);
@@ -1383,7 +1523,10 @@ function openChannelContextMenu(channel, x, y) {
   });
   frag.appendChild(btnLink);
 
-  if (state.role === 'admin' && channel.id !== 'lobby') {
+  const canDeleteChannel =
+    (state.role === 'admin' && channel.id !== 'lobby') || (state.role === 'mod' && !channel.permanent);
+
+  if (canDeleteChannel) {
     const div = document.createElement('div');
     div.className = 'ctx-divider';
     frag.appendChild(div);
@@ -1401,6 +1544,110 @@ function openChannelContextMenu(channel, x, y) {
 
   el.contextMenu.replaceChildren(frag);
   positionContextMenu(x, y);
+}
+
+function renderAccountsList() {
+  el.accountsList.replaceChildren();
+  if (!state.accounts.length) {
+    const empty = document.createElement('p');
+    empty.className = 'muted-text';
+    empty.textContent = 'Nenhuma conta cadastrada.';
+    el.accountsList.appendChild(empty);
+    return;
+  }
+
+  const onlineUsernames = new Set(
+    state.serverState.channels.flatMap((c) => c.users.map((u) => String(u.username || u.nickname).toLowerCase()))
+  );
+
+  for (const acc of state.accounts) {
+    const isSelfAcc = acc.username.toLowerCase() === String(state.username || '').toLowerCase();
+    const isOnline = onlineUsernames.has(acc.username.toLowerCase());
+
+    const row = document.createElement('div');
+    row.className = 'account-row';
+
+    const info = document.createElement('div');
+    info.className = 'ban-info';
+
+    const titleLine = document.createElement('div');
+    titleLine.className = 'row-gap';
+
+    const statusDot = document.createElement('span');
+    statusDot.className = `speaking-dot ${isOnline ? 'speaking' : ''}`;
+    statusDot.title = isOnline ? 'Online agora' : 'Offline';
+
+    const nameEl = document.createElement('strong');
+    nameEl.textContent = acc.username;
+    titleLine.append(statusDot, nameEl);
+
+    if (acc.role === 'admin') {
+      const b = document.createElement('span');
+      b.className = 'admin-badge';
+      b.textContent = 'ADMIN';
+      titleLine.appendChild(b);
+    } else if (acc.role === 'mod') {
+      const b = document.createElement('span');
+      b.className = 'mod-badge';
+      b.textContent = 'MOD';
+      titleLine.appendChild(b);
+    }
+
+    if (isSelfAcc) {
+      const s = document.createElement('span');
+      s.className = 'user-self-tag';
+      s.textContent = '(você)';
+      titleLine.appendChild(s);
+    }
+
+    info.appendChild(titleLine);
+
+    const controls = document.createElement('div');
+    controls.className = 'account-controls';
+
+    const select = document.createElement('select');
+    select.disabled = isSelfAcc;
+    for (const [val, label] of [
+      ['user', 'Usuário'],
+      ['mod', 'Moderador'],
+      ['admin', 'Admin']
+    ]) {
+      const opt = document.createElement('option');
+      opt.value = val;
+      opt.textContent = label;
+      if (acc.role === val) opt.selected = true;
+      select.appendChild(opt);
+    }
+    select.addEventListener('change', () => {
+      sendWs({
+        type: 'admin-action',
+        action: 'set-role',
+        username: acc.username,
+        value: select.value
+      });
+      showToast(`Cargo de ${acc.username} atualizado.`);
+    });
+    controls.appendChild(select);
+
+    if (!isSelfAcc) {
+      const btnDel = document.createElement('button');
+      btnDel.type = 'button';
+      btnDel.className = 'btn-danger-sm';
+      btnDel.textContent = 'Remover';
+      btnDel.addEventListener('click', () => {
+        sendWs({
+          type: 'admin-action',
+          action: 'delete-account',
+          username: acc.username
+        });
+        showToast(`Conta ${acc.username} removida.`);
+      });
+      controls.appendChild(btnDel);
+    }
+
+    row.append(info, controls);
+    el.accountsList.appendChild(row);
+  }
 }
 
 function renderBansList() {
@@ -1608,24 +1855,46 @@ el.btnSaveBookmark.addEventListener('click', () => {
   }
 });
 
-el.formConnect.addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const nick = el.inputNickname.value.trim();
-  if (!nick) return;
+// Abas Login / Cadastro
+document.querySelectorAll('[data-auth-tab]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    state.authMode = btn.dataset.authTab === 'register' ? 'register' : 'login';
+    document.querySelectorAll('[data-auth-tab]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.authTab === state.authMode);
+    });
+    el.registerExtraFields.classList.toggle('hidden', state.authMode !== 'register');
+    el.inputPassword.autocomplete = state.authMode === 'register' ? 'new-password' : 'current-password';
+    el.btnAuthSubmit.textContent =
+      state.authMode === 'register' ? 'Criar Conta e Entrar' : 'Entrar no Servidor';
+    el.authError.classList.add('hidden');
+  });
+});
 
-  let nextOrigin;
-  try {
-    nextOrigin = normalizeServerOrigin(el.inputServerUrl.value);
-  } catch {
-    showToast('Endereço de servidor inválido.', true);
-    return;
-  }
+// Abas do Painel de Administração
+document.querySelectorAll('[data-admin-tab]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const tab = btn.dataset.adminTab;
+    document.querySelectorAll('[data-admin-tab]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.adminTab === tab);
+    });
+    el.adminTabAccounts.classList.toggle('hidden', tab !== 'accounts');
+    el.adminTabBans.classList.toggle('hidden', tab !== 'bans');
+  });
+});
 
-  const serverChanged = state.connected && state.serverOrigin && state.serverOrigin !== nextOrigin;
-  prefs.nickname = nick.slice(0, 24);
-  prefs.serverUrl = nextOrigin;
+el.inputServerUrl.addEventListener('change', refreshSavedSessionBanner);
+
+async function enterWithSession(origin, token, username, role) {
+  prefs.serverUrl = origin;
+  prefs.nickname = username;
+  prefs.sessionsByServer[origin] = { token, username, role };
   savePrefs(prefs);
-  el.selfNickname.textContent = prefs.nickname;
+
+  state.serverOrigin = origin;
+  state.authToken = token;
+  state.username = username;
+  state.role = role || 'user';
+  el.selfNickname.textContent = username;
   closeModal('modal-connect');
 
   await audio.ensureContext();
@@ -1637,14 +1906,85 @@ el.formConnect.addEventListener('submit', async (e) => {
     updateVoiceModeLabel();
   }
 
-  if (serverChanged && state.ws) {
+  if (state.ws) {
     state.intentionalDisconnect = false;
     state.currentChannelId = null;
     state.ws.close();
-  } else if (state.connected) {
-    sendWs({ type: 'hello', nickname: prefs.nickname });
-  } else {
-    connectWebSocket();
+  }
+  connectWebSocket();
+}
+
+el.btnQuickConnect.addEventListener('click', async () => {
+  try {
+    const origin = normalizeServerOrigin(el.inputServerUrl.value);
+    const saved = prefs.sessionsByServer?.[origin];
+    if (!saved?.token) return;
+    await enterWithSession(origin, saved.token, saved.username, saved.role);
+  } catch {
+    showToast('Endereço de servidor inválido.', true);
+  }
+});
+
+el.btnForgetSession.addEventListener('click', () => {
+  try {
+    const origin = normalizeServerOrigin(el.inputServerUrl.value);
+    delete prefs.sessionsByServer[origin];
+    savePrefs(prefs);
+  } catch {}
+  refreshSavedSessionBanner();
+  el.inputUsername.focus();
+});
+
+el.formConnect.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  el.authError.classList.add('hidden');
+
+  const username = el.inputUsername.value.trim();
+  const password = el.inputPassword.value;
+  if (!username || !password) return;
+
+  let origin;
+  try {
+    origin = normalizeServerOrigin(el.inputServerUrl.value);
+  } catch {
+    el.authError.textContent = 'Endereço de servidor inválido.';
+    el.authError.classList.remove('hidden');
+    return;
+  }
+
+  const endpoint = state.authMode === 'register' ? '/api/auth/register' : '/api/auth/login';
+  const body =
+    state.authMode === 'register'
+      ? {
+          username,
+          password,
+          adminToken: el.inputRegisterAdminToken.value.trim(),
+          inviteCode: el.inputInviteCode.value.trim()
+        }
+      : { username, password };
+
+  el.btnAuthSubmit.disabled = true;
+  try {
+    const res = await fetch(`${origin}${endpoint}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) {
+      el.authError.textContent = data.error || 'Não foi possível autenticar no servidor.';
+      el.authError.classList.remove('hidden');
+      return;
+    }
+
+    el.inputPassword.value = '';
+    el.inputRegisterAdminToken.value = '';
+    await enterWithSession(origin, data.token, data.user.username, data.user.role);
+  } catch {
+    el.authError.textContent = 'Não foi possível conectar ao servidor informado.';
+    el.authError.classList.remove('hidden');
+  } finally {
+    el.btnAuthSubmit.disabled = false;
   }
 });
 
@@ -1654,8 +1994,13 @@ el.btnAdmin.addEventListener('click', () => {
     return;
   }
   if (state.role === 'admin') {
+    sendWs({ type: 'admin-action', action: 'list-accounts' });
     sendWs({ type: 'admin-action', action: 'list-bans' });
     openModal('modal-bans');
+    return;
+  }
+  if (state.role === 'mod') {
+    showToast('Você é Moderador: arraste usuários comuns ou use o botão direito.');
     return;
   }
   el.inputAdminToken.value = '';
@@ -1680,10 +2025,10 @@ el.formAdmin.addEventListener('submit', (e) => {
   sendWs({ type: 'auth-admin', token });
 });
 
-el.btnChangeNick.addEventListener('click', () => {
-  el.inputNickname.value = prefs.nickname || '';
+el.btnAccount.addEventListener('click', () => {
+  refreshSavedSessionBanner();
+  el.authError.classList.add('hidden');
   openModal('modal-connect');
-  el.inputNickname.select();
 });
 
 el.btnRetryMic.addEventListener('click', async () => {

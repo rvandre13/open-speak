@@ -56,6 +56,10 @@ fn show_main_window(app: &AppHandle) {
 
 fn main() {
     tauri::Builder::default()
+        // Instância única: impede abrir o app duas vezes e reabre/foca a janela já aberta
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            show_main_window(app);
+        }))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .invoke_handler(tauri::generate_handler![set_global_ptt_key])
         .setup(|app| {
