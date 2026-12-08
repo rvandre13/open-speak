@@ -1,5 +1,5 @@
-import { AudioEngine } from './audio.js?v=10';
-import { RtcManager } from './rtc.js?v=10';
+import { AudioEngine } from './audio.js?v=11';
+import { RtcManager } from './rtc.js?v=11';
 
 const PREFS_KEY = 'openspeak_prefs_v1';
 const AUDIO_MIGRATION_VERSION = 2;
@@ -28,6 +28,11 @@ const DEFAULT_PREFS = {
   echoCancellation: false,
   autoGainControl: true,
   cuesEnabled: true,
+  notificationMode: 'voice',
+  voiceStyle: 'zoeira',
+  announceNicknames: true,
+  ttsVoiceURI: '',
+  ttsVolume: 70,
   masterVolume: 100,
   volumesByNick: {},
   lastNonZeroVolByNick: {}
@@ -211,7 +216,13 @@ const el = {
   aiVadProbFill: document.getElementById('ai-vad-prob-fill'),
   checkEcho: document.getElementById('check-echo'),
   checkAgc: document.getElementById('check-agc'),
-  checkCues: document.getElementById('check-cues'),
+  voiceNotifControls: document.getElementById('voice-notif-controls'),
+  selectVoiceStyle: document.getElementById('select-voice-style'),
+  selectTtsVoice: document.getElementById('select-tts-voice'),
+  checkAnnounceNick: document.getElementById('check-announce-nick'),
+  btnTestTts: document.getElementById('btn-test-tts'),
+  sliderTtsVol: document.getElementById('slider-tts-vol'),
+  ttsVolLabel: document.getElementById('tts-vol-label'),
   btnMicTest: document.getElementById('btn-mic-test'),
   btnRefreshDevices: document.getElementById('btn-refresh-devices'),
 
@@ -391,7 +402,13 @@ function applyPrefsToAudioAndUi() {
   audio.outputDeviceId = prefs.outputDeviceId;
   audio.echoCancellation = prefs.echoCancellation;
   audio.autoGainControl = prefs.autoGainControl;
-  audio.cuesEnabled = prefs.cuesEnabled;
+  audio.setNotificationConfig({
+    mode: prefs.notificationMode,
+    style: prefs.voiceStyle,
+    announceNicknames: prefs.announceNicknames,
+    voiceURI: prefs.ttsVoiceURI,
+    volume: prefs.ttsVolume / 100
+  });
   audio.setMasterVolume(prefs.masterVolume / 100);
 
   el.inputUsername.value = prefs.nickname || '';
@@ -413,7 +430,10 @@ function applyPrefsToAudioAndUi() {
   el.aiStrictnessLabel.textContent = `${prefs.aiSensitivity}%`;
   el.checkEcho.checked = prefs.echoCancellation;
   el.checkAgc.checked = prefs.autoGainControl;
-  el.checkCues.checked = prefs.cuesEnabled;
+  el.selectVoiceStyle.value = prefs.voiceStyle;
+  el.checkAnnounceNick.checked = prefs.announceNicknames;
+  el.sliderTtsVol.value = String(prefs.ttsVolume);
+  el.ttsVolLabel.textContent = `${prefs.ttsVolume}%`;
 
   document.querySelectorAll('[data-tx-mode]').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.txMode === prefs.mode);
@@ -421,11 +441,39 @@ function applyPrefsToAudioAndUi() {
   document.querySelectorAll('[data-noise-profile]').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.noiseProfile === prefs.noiseProfile);
   });
+  document.querySelectorAll('[data-notif-mode]').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.notifMode === prefs.notificationMode);
+  });
+  el.voiceNotifControls.classList.toggle('hidden', prefs.notificationMode !== 'voice');
   el.aiNoiseControls.classList.toggle('hidden', prefs.noiseProfile !== 'ai-gamer');
   el.vadControls.classList.toggle('hidden', prefs.mode !== 'vad');
   el.pttControls.classList.toggle('hidden', prefs.mode !== 'ptt');
+  populateTtsVoices();
   updateVoiceModeLabel();
   syncTauriGlobalPtt();
+}
+
+function populateTtsVoices() {
+  if (!el.selectTtsVoice) return;
+  const voices = audio.getAvailableTtsVoices();
+  el.selectTtsVoice.replaceChildren();
+
+  const autoOpt = document.createElement('option');
+  autoOpt.value = '';
+  autoOpt.textContent = 'Automática (Português BR)';
+  el.selectTtsVoice.appendChild(autoOpt);
+
+  for (const v of voices) {
+    const opt = document.createElement('option');
+    opt.value = v.voiceURI;
+    opt.textContent = `${v.name} (${v.lang})`;
+    el.selectTtsVoice.appendChild(opt);
+  }
+  el.selectTtsVoice.value = prefs.ttsVoiceURI || '';
+}
+
+if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+  window.speechSynthesis.onvoiceschanged = populateTtsVoices;
 }
 
 function updateVoiceModeLabel() {
@@ -751,7 +799,8 @@ function connectWebSocket() {
         renderChatHistory(msg.messages || []);
         syncUrlChannel(msg.currentChannelId);
         appendSystemMessage(`Conectado a ${msg.serverName}.`);
-        audio.playCue('join');
+        const initialCh = findChannelById(msg.currentChannelId);
+        audio.notify('self-join', { channelName: initialCh ? initialCh.name : msg.currentChannelId });
 
         if (audio.muted || audio.deafened) {
           sendWs({ type: 'user-state', muted: audio.muted, deafened: audio.deafened });
@@ -797,10 +846,11 @@ function connectWebSocket() {
         if (msg.movedBy) {
           appendSystemMessage(`Você foi movido para #${chName} por ${msg.movedBy}.`);
           showToast(`Movido para #${chName} por ${msg.movedBy}`);
+          audio.notify('moved', { channelName: chName });
         } else {
           appendSystemMessage(`Você entrou em #${chName}.`);
+          audio.notify('self-join', { channelName: chName });
         }
-        audio.playCue('join');
 
         await rtc.connectToPeers(msg.peers || []);
         break;
@@ -887,7 +937,7 @@ function connectWebSocket() {
       case 'peer-joined': {
         if (msg.channelId === state.currentChannelId && msg.user) {
           appendSystemMessage(`${msg.user.nickname} entrou na sala.`);
-          audio.playCue('join');
+          audio.notify('peer-join', { nickname: msg.user.nickname });
         }
         break;
       }
@@ -898,8 +948,10 @@ function connectWebSocket() {
           rtc.removePeer(msg.userId);
           if (prevUser) {
             appendSystemMessage(`${prevUser.nickname} saiu da sala.`);
+            audio.notify('peer-leave', { nickname: prevUser.nickname });
+          } else {
+            audio.notify('peer-leave');
           }
-          audio.playCue('leave');
         }
         break;
       }
@@ -2014,7 +2066,7 @@ function handleChannelClick(channel) {
 function toggleMute() {
   const nextMuted = !audio.muted;
   audio.setMuted(nextMuted);
-  audio.playCue(nextMuted ? 'mute' : 'unmute');
+  audio.notify(nextMuted ? 'mute' : 'unmute');
   syncVoiceButtons();
   sendWs({ type: 'user-state', muted: nextMuted });
 }
@@ -2022,7 +2074,7 @@ function toggleMute() {
 function toggleDeafen() {
   const nextDeaf = !audio.deafened;
   audio.setDeafened(nextDeaf);
-  audio.playCue(nextDeaf ? 'deafen' : 'undeafen');
+  audio.notify(nextDeaf ? 'deafen' : 'undeafen');
   syncVoiceButtons();
   sendWs({ type: 'user-state', deafened: nextDeaf });
 }
@@ -2363,7 +2415,7 @@ el.btnSettings.addEventListener('click', async () => {
 
 el.btnDisconnect.addEventListener('click', () => {
   state.intentionalDisconnect = true;
-  audio.playCue('leave');
+  audio.notify('disconnect');
   rtc.closeAll();
   if (state.ws) state.ws.close();
 });
@@ -2505,10 +2557,42 @@ for (const [checkbox, prop] of [
   });
 }
 
-el.checkCues.addEventListener('change', () => {
-  prefs.cuesEnabled = el.checkCues.checked;
-  audio.cuesEnabled = prefs.cuesEnabled;
+document.querySelectorAll('[data-notif-mode]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    prefs.notificationMode = btn.dataset.notifMode;
+    savePrefs(prefs);
+    applyPrefsToAudioAndUi();
+  });
+});
+
+el.selectVoiceStyle.addEventListener('change', () => {
+  prefs.voiceStyle = el.selectVoiceStyle.value;
+  audio.setNotificationConfig({ style: prefs.voiceStyle });
   savePrefs(prefs);
+});
+
+el.selectTtsVoice.addEventListener('change', () => {
+  prefs.ttsVoiceURI = el.selectTtsVoice.value;
+  audio.setNotificationConfig({ voiceURI: prefs.ttsVoiceURI });
+  savePrefs(prefs);
+});
+
+el.checkAnnounceNick.addEventListener('change', () => {
+  prefs.announceNicknames = el.checkAnnounceNick.checked;
+  audio.setNotificationConfig({ announceNicknames: prefs.announceNicknames });
+  savePrefs(prefs);
+});
+
+el.sliderTtsVol.addEventListener('input', () => {
+  prefs.ttsVolume = Number(el.sliderTtsVol.value);
+  audio.setNotificationConfig({ volume: prefs.ttsVolume / 100 });
+  el.ttsVolLabel.textContent = `${prefs.ttsVolume}%`;
+  savePrefs(prefs);
+});
+
+el.btnTestTts.addEventListener('click', () => {
+  const sample = audio.buildAnnouncementText('peer-join', { nickname: 'Ricardinho' });
+  audio.speakText(sample, { force: true });
 });
 
 el.btnMicTest.addEventListener('click', async () => {

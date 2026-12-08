@@ -51,6 +51,11 @@ export class AudioEngine {
     this.echoCancellation = false;
     this.autoGainControl = true;
     this.cuesEnabled = true;
+    this.notificationMode = 'voice'; // 'off' | 'beeps' | 'voice'
+    this.voiceStyle = 'zoeira'; // 'zoeira' | 'classic'
+    this.announceNicknames = true;
+    this.ttsVoiceURI = '';
+    this.ttsVolume = 0.7;
     this.micTesting = false;
     this.micAvailable = false;
 
@@ -763,8 +768,156 @@ export class AudioEngine {
     return this.peerVolumes.has(peerId) ? this.peerVolumes.get(peerId) : 1;
   }
 
+  setNotificationConfig({ mode, style, announceNicknames, voiceURI, volume } = {}) {
+    if (mode && ['off', 'beeps', 'voice'].includes(mode)) {
+      this.notificationMode = mode;
+      this.cuesEnabled = mode !== 'off';
+    }
+    if (style && ['zoeira', 'classic'].includes(style)) {
+      this.voiceStyle = style;
+    }
+    if (typeof announceNicknames === 'boolean') {
+      this.announceNicknames = announceNicknames;
+    }
+    if (typeof voiceURI === 'string') {
+      this.ttsVoiceURI = voiceURI;
+    }
+    if (typeof volume === 'number') {
+      this.ttsVolume = Math.max(0.1, Math.min(1, volume));
+    }
+  }
+
+  getAvailableTtsVoices() {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return [];
+    const voices = window.speechSynthesis.getVoices() || [];
+    return [...voices].sort((a, b) => {
+      const aPtBr = /^pt[-_]BR$/i.test(a.lang) ? 0 : /^pt/i.test(a.lang) ? 1 : 2;
+      const bPtBr = /^pt[-_]BR$/i.test(b.lang) ? 0 : /^pt/i.test(b.lang) ? 1 : 2;
+      if (aPtBr !== bPtBr) return aPtBr - bPtBr;
+      return a.name.localeCompare(b.name);
+    });
+  }
+
+  formatNickForSpeech(raw) {
+    if (!raw) return 'usuário';
+    return String(raw).replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+  }
+
+  buildAnnouncementText(eventType, info = {}) {
+    const nick = this.announceNicknames && info.nickname
+      ? this.formatNickForSpeech(info.nickname)
+      : 'usuário';
+    const channel = info.channelName ? this.formatNickForSpeech(info.channelName) : 'a sala';
+
+    if (this.voiceStyle === 'zoeira') {
+      switch (eventType) {
+        case 'peer-join':
+          return `Ããiinnn, ${nick} connected`;
+        case 'peer-leave':
+          return `${nick} disconnected`;
+        case 'self-join':
+          return `Ããiinnn, entrou em ${channel}`;
+        case 'moved':
+          return `Ããiinnn, você foi movido para ${channel}`;
+        case 'mute':
+          return 'Microfone mutado';
+        case 'unmute':
+          return 'Microfone ativado';
+        case 'deafen':
+          return 'Áudio silenciado';
+        case 'undeafen':
+          return 'Áudio ativado';
+        case 'disconnect':
+          return 'Disconnected';
+        default:
+          return '';
+      }
+    }
+
+    // Estilo Clássico TeamSpeak PT-BR
+    switch (eventType) {
+      case 'peer-join':
+        return `${nick} entrou na sala`;
+      case 'peer-leave':
+        return `${nick} saiu da sala`;
+      case 'self-join':
+        return `Entrou em ${channel}`;
+      case 'moved':
+        return `Você foi movido para ${channel}`;
+      case 'mute':
+        return 'Microfone mutado';
+      case 'unmute':
+        return 'Microfone ativado';
+      case 'deafen':
+        return 'Áudio silenciado';
+      case 'undeafen':
+        return 'Áudio ativado';
+      case 'disconnect':
+        return 'Desconectado';
+      default:
+        return '';
+    }
+  }
+
+  speakText(text, { force = false } = {}) {
+    if (!text || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    if (!force && this.deafened) return;
+
+    try {
+      const synth = window.speechSynthesis;
+      synth.cancel();
+
+      const utter = new SpeechSynthesisUtterance(text);
+      utter.lang = 'pt-BR';
+      utter.volume = this.ttsVolume;
+      utter.rate = this.voiceStyle === 'zoeira' ? 1.04 : 1.12;
+      utter.pitch = this.voiceStyle === 'zoeira' ? 1.08 : 1.0;
+
+      const voices = this.getAvailableTtsVoices();
+      const chosen =
+        (this.ttsVoiceURI && voices.find((v) => v.voiceURI === this.ttsVoiceURI)) ||
+        voices.find((v) => /^pt[-_]BR$/i.test(v.lang)) ||
+        voices.find((v) => /^pt/i.test(v.lang)) ||
+        voices[0];
+      if (chosen) {
+        utter.voice = chosen;
+        utter.lang = chosen.lang;
+      }
+
+      synth.speak(utter);
+    } catch {}
+  }
+
+  notify(eventType, info = {}) {
+    if (this.notificationMode === 'off') return;
+    const isDeafenEvent = eventType === 'deafen' || eventType === 'undeafen';
+    if (this.deafened && !isDeafenEvent) return;
+
+    if (this.notificationMode === 'voice' && 'speechSynthesis' in window) {
+      const text = this.buildAnnouncementText(eventType, info);
+      if (text) {
+        this.speakText(text, { force: isDeafenEvent });
+        return;
+      }
+    }
+
+    const cueMap = {
+      'peer-join': 'join',
+      'peer-leave': 'leave',
+      'self-join': 'join',
+      moved: 'join',
+      mute: 'mute',
+      unmute: 'unmute',
+      deafen: 'deafen',
+      undeafen: 'undeafen',
+      disconnect: 'leave',
+      alert: 'alert'
+    };
+    this.playCue(cueMap[eventType] || eventType);
+  }
+
   playCue(type) {
-    if (!this.cuesEnabled || !this.ctx || this.ctx.state !== 'running') return;
+    if (this.notificationMode === 'off' || !this.cuesEnabled || !this.ctx || this.ctx.state !== 'running') return;
     if (this.deafened && type !== 'deafen' && type !== 'undeafen') return;
 
     const now = this.ctx.currentTime;
