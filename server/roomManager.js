@@ -80,7 +80,32 @@ export class RoomManager {
       .sort((a, b) => a.order - b.order || a.createdAt - b.createdAt)[0];
     if (existing) return existing.id;
 
-    // Cria automaticamente o Lobby permanente padrão do servidor individual
+    // Cria automaticamente a categoria Lobby + sala Lobby permanente padrão para servidores novos
+    const now = Date.now();
+    let parentId = null;
+    if (sid !== 'main') {
+      const catLobbyId = `cat-lobby-${sid}`;
+      if (!this.channels.has(catLobbyId)) {
+        this.channels.set(catLobbyId, {
+          id: catLobbyId,
+          serverId: sid,
+          name: 'Lobby',
+          description: 'Categoria inicial',
+          permanent: true,
+          isCategory: true,
+          parentId: null,
+          passwordHash: null,
+          mutedRoom: false,
+          order: 0,
+          createdAt: now,
+          createdBy: 'system',
+          users: new Set(),
+          messages: []
+        });
+      }
+      parentId = catLobbyId;
+    }
+
     const lobbyId = sid === 'main' ? 'lobby' : `lobby-${sid}`;
     this.channels.set(lobbyId, {
       id: lobbyId,
@@ -89,11 +114,11 @@ export class RoomManager {
       description: 'Sala principal',
       permanent: true,
       isCategory: false,
-      parentId: null,
+      parentId,
       passwordHash: null,
       mutedRoom: false,
-      order: 0,
-      createdAt: Date.now(),
+      order: 10,
+      createdAt: now,
       createdBy: 'system',
       users: new Set(),
       messages: []

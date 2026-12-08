@@ -556,6 +556,13 @@ test('Open Speak v2.0: servidores individuais estilo Discord, convites, isolamen
   const inviteCode = joaoSwitched.activeServer.inviteCode;
   assert.ok(inviteCode && inviteCode.length >= 4);
 
+  // Verifica que o servidor novo já nasce com a categoria "Lobby" contendo a sala "Lobby"
+  const initLobbyCat = joaoSwitched.state.channels.find((c) => c.name === 'Lobby' && c.isCategory);
+  const initLobbyRoom = joaoSwitched.state.channels.find((c) => c.name === 'Lobby' && !c.isCategory);
+  assert.ok(initLobbyCat, 'Categoria Lobby deve ser criada automaticamente');
+  assert.ok(initLobbyRoom, 'Sala Lobby deve ser criada automaticamente');
+  assert.equal(initLobbyRoom.parentId, initLobbyCat.id);
+
   // João (apenas Admin do próprio grupo) NÃO tem acesso ao BD global de servidores
   joao.send({ type: 'admin-action', action: 'list-all-servers' });
   const joaoDbDenied = await joao.waitFor((m) => m.type === 'error' && m.code === 'FORBIDDEN');

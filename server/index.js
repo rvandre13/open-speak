@@ -847,7 +847,11 @@ export function createOpenSpeakServer(overrides = {}) {
             sendJson(ws, { type: 'error', code: res.code, message: res.error });
             return;
           }
-          roomManager.ensureServer(res.server.id);
+          const defaultLobbyId = roomManager.ensureServer(res.server.id);
+          const defaultLobbyCat = roomManager.channels.get(`cat-lobby-${res.server.id}`);
+          const defaultLobbyRoom = roomManager.channels.get(defaultLobbyId);
+          if (defaultLobbyCat) await userStore.saveChannel(defaultLobbyCat);
+          if (defaultLobbyRoom) await userStore.saveChannel(defaultLobbyRoom);
           switchUserToServer(ws, userId, actor.username, clientIp, res.server.id, {
             notice: `Servidor "${res.server.name}" criado! Você é o Admin dele.`
           });
