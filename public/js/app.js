@@ -39,6 +39,7 @@ const DEFAULT_PREFS = {
   ttsVolume: 75,
   masterVolume: 100,
   telemetryEnabled: true,
+  telemetryScope: 'app', // 'app' | 'system'
   telemetryShowVoicePing: true,
   telemetryShowCpu: true,
   telemetryShowRam: true,
@@ -565,15 +566,21 @@ function applyRttChip(chip, stats) {
     : `Voz P2P direta: ${rttMs} ms`;
 }
 
+function setTelemetrySeverity(node, severity) {
+  if (!node) return;
+  node.classList.remove('good', 'warn', 'high');
+  if (severity) node.classList.add(severity);
+}
+
 function updateVoicePingSummary() {
   if (!el.voicePingBadge) return;
   const avg = rtc.getAverageVoiceRtt();
   if (avg === null) {
     el.voicePingBadge.textContent = 'Voz: -- ms';
-    el.voicePingBadge.className = 'telemetry-item';
+    setTelemetrySeverity(el.voicePingBadge, '');
   } else {
     el.voicePingBadge.textContent = `Voz: ${avg} ms`;
-    el.voicePingBadge.className = `telemetry-item ${avg > 140 ? 'high' : avg > 65 ? 'warn' : 'good'}`;
+    setTelemetrySeverity(el.voicePingBadge, avg > 140 ? 'high' : avg > 65 ? 'warn' : 'good');
   }
   syncTelemetryVisibility();
 }
@@ -597,7 +604,10 @@ function syncTelemetryVisibility() {
   const needsSystemPoll = showFooter && (prefs.telemetryShowCpu || prefs.telemetryShowRam);
   if (needsSystemPoll && !telemetryPollTimer) {
     pollSystemTelemetry();
-    telemetryPollTimer = setInterval(pollSystemTelemetry, 2500);
+    setTimeout(() => {
+      if (telemetryPollTimer) pollSystemTelemetry();
+    }, 550);
+    telemetryPollTimer = setInterval(pollSystemTelemetry, 1500);
   } else if (!needsSystemPoll && telemetryPollTimer) {
     clearInterval(telemetryPollTimer);
     telemetryPollTimer = null;
@@ -610,17 +620,45 @@ async function pollSystemTelemetry() {
     try {
       const stats = await tauriCore.invoke('get_system_telemetry');
       if (stats) {
+        const isSystem = prefs.telemetryScope === 'system';
         if (el.telemetryCpu) {
-          const cpu = Math.round(Number(stats.cpu_percent) || 0);
-          el.telemetryCpu.textContent = `CPU: ${cpu}%`;
-          el.telemetryCpu.className = `telemetry-item ${cpu >= 85 ? 'high' : cpu >= 60 ? 'warn' : ''}`;
+          const rawCpu = isSystem ? Number(stats.sys_cpu_percent) : Number(stats.app_cpu_percent);
+          const cpu = Number.isFinite(rawCpu) ? rawCpu : 0;
+          el.telemetryCpu.textContent = isSystem
+            ? `CPU PC: ${Math.round(cpu)}%`
+            : `CPU: ${cpu.toFixed(1)}%`;
+          el.telemetryCpu.title = isSystem
+            ? 'Uso total de CPU do Windows'
+            : `Uso de CPU do Open Speak (${stats.app_process_count || 1} processos)`;
+          setTelemetrySeverity(
+            el.telemetryCpu,
+            isSystem
+              ? cpu >= 85
+                ? 'high'
+                : cpu >= 60
+                  ? 'warn'
+                  : ''
+              : cpu >= 20
+                ? 'high'
+                : cpu >= 10
+                  ? 'warn'
+                  : ''
+          );
         }
         if (el.telemetryRam) {
-          const pct = Number(stats.ram_percent) || 0;
-          const usedGb = ((Number(stats.ram_used_mb) || 0) / 1024).toFixed(1);
-          const totalGb = ((Number(stats.ram_total_mb) || 0) / 1024).toFixed(0);
-          el.telemetryRam.textContent = `RAM: ${pct}% (${usedGb}/${totalGb} GB)`;
-          el.telemetryRam.className = `telemetry-item ${pct >= 88 ? 'high' : pct >= 75 ? 'warn' : ''}`;
+          if (isSystem) {
+            const pct = Number(stats.sys_ram_percent) || 0;
+            const usedGb = (Number(stats.sys_ram_used_gb) || 0).toFixed(2);
+            const totalGb = (Number(stats.sys_ram_total_gb) || 0).toFixed(0);
+            el.telemetryRam.textContent = `RAM PC: ${pct}% (${usedGb}/${totalGb} GB)`;
+            el.telemetryRam.title = 'Uso total de memória RAM do Windows';
+            setTelemetrySeverity(el.telemetryRam, pct >= 88 ? 'high' : pct >= 75 ? 'warn' : '');
+          } else {
+            const mb = Number(stats.app_ram_mb) || 0;
+            el.telemetryRam.textContent = `RAM: ${mb.toFixed(1)} MB`;
+            el.telemetryRam.title = `Memória privada usada pelo Open Speak (${stats.app_process_count || 1} processos)`;
+            setTelemetrySeverity(el.telemetryRam, mb >= 500 ? 'high' : mb >= 300 ? 'warn' : '');
+          }
         }
       }
       return;
@@ -630,7 +668,7 @@ async function pollSystemTelemetry() {
   // Fallback informativo quando aberto no navegador comum
   if (el.telemetryCpu) {
     el.telemetryCpu.textContent = 'CPU: App Desktop';
-    el.telemetryCpu.className = 'telemetry-item';
+    setTelemetrySeverity(el.telemetryCpu, '');
   }
   if (el.telemetryRam) {
     const mem = performance?.memory;
@@ -640,7 +678,7 @@ async function pollSystemTelemetry() {
     } else {
       el.telemetryRam.textContent = 'RAM: App Desktop';
     }
-    el.telemetryRam.className = 'telemetry-item';
+    setTelemetrySeverity(el.telemetryRam, '');
   }
 }
 
@@ -697,6 +735,9 @@ function applyPrefsToAudioAndUi() {
   if (el.checkTelemetryVoice) el.checkTelemetryVoice.checked = Boolean(prefs.telemetryShowVoicePing);
   if (el.checkTelemetryCpu) el.checkTelemetryCpu.checked = Boolean(prefs.telemetryShowCpu);
   if (el.checkTelemetryRam) el.checkTelemetryRam.checked = Boolean(prefs.telemetryShowRam);
+  document.querySelectorAll('[data-telemetry-scope]').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.telemetryScope === (prefs.telemetryScope || 'app'));
+  });
   syncTelemetryVisibility();
 
   document.querySelectorAll('[data-tx-mode]').forEach((btn) => {
@@ -3083,6 +3124,17 @@ for (const [checkbox, prefKey] of [
     syncTelemetryVisibility();
   });
 }
+
+document.querySelectorAll('[data-telemetry-scope]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    prefs.telemetryScope = btn.dataset.telemetryScope === 'system' ? 'system' : 'app';
+    savePrefs(prefs);
+    document.querySelectorAll('[data-telemetry-scope]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.telemetryScope === prefs.telemetryScope);
+    });
+    pollSystemTelemetry();
+  });
+});
 
 // Abas do Painel de Administração
 document.querySelectorAll('[data-admin-tab]').forEach((btn) => {

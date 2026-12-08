@@ -1,8 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use serde::Serialize;
+use std::collections::{HashMap, HashSet};
+use std::ffi::c_void;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
@@ -25,10 +27,13 @@ struct GlobalShortcutsResult {
 
 #[derive(Clone, Serialize)]
 struct SystemTelemetry {
-    cpu_percent: f32,
-    ram_percent: u32,
-    ram_used_mb: u64,
-    ram_total_mb: u64,
+    app_cpu_percent: f32,
+    app_ram_mb: f64,
+    app_process_count: usize,
+    sys_cpu_percent: f32,
+    sys_ram_percent: u32,
+    sys_ram_used_gb: f64,
+    sys_ram_total_gb: f64,
 }
 
 #[derive(Clone, Copy)]
@@ -38,7 +43,14 @@ struct CpuSample {
     user: u64,
 }
 
-struct CpuMonitorState(Mutex<Option<CpuSample>>);
+#[derive(Default)]
+struct TelemetryMonitor {
+    last_sys_cpu: Option<CpuSample>,
+    last_app_times: HashMap<u32, u64>,
+    last_app_instant: Option<Instant>,
+}
+
+struct CpuMonitorState(Mutex<TelemetryMonitor>);
 
 #[derive(Clone, Serialize)]
 struct UpdateStatusPayload {
@@ -78,6 +90,55 @@ struct MemoryStatusEx {
 }
 
 #[cfg(target_os = "windows")]
+#[repr(C)]
+struct ProcessEntry32W {
+    dw_size: u32,
+    cnt_usage: u32,
+    th32_process_id: u32,
+    th32_default_heap_id: usize,
+    th32_module_id: u32,
+    cnt_threads: u32,
+    th32_parent_process_id: u32,
+    pc_pri_class_base: i32,
+    dw_flags: u32,
+    sz_exe_file: [u16; 260],
+}
+
+#[cfg(target_os = "windows")]
+#[repr(C)]
+struct ProcessMemoryCountersEx {
+    cb: u32,
+    page_fault_count: u32,
+    peak_working_set_size: usize,
+    working_set_size: usize,
+    quota_peak_paged_pool_usage: usize,
+    quota_paged_pool_usage: usize,
+    quota_peak_non_paged_pool_usage: usize,
+    quota_non_paged_pool_usage: usize,
+    pagefile_usage: usize,
+    peak_pagefile_usage: usize,
+    private_usage: usize,
+}
+
+#[cfg(target_os = "windows")]
+#[repr(C)]
+struct ProcessMemoryCountersEx2 {
+    cb: u32,
+    page_fault_count: u32,
+    peak_working_set_size: usize,
+    working_set_size: usize,
+    quota_peak_paged_pool_usage: usize,
+    quota_paged_pool_usage: usize,
+    quota_peak_non_paged_pool_usage: usize,
+    quota_non_paged_pool_usage: usize,
+    pagefile_usage: usize,
+    peak_pagefile_usage: usize,
+    private_usage: usize,
+    private_working_set_size: usize,
+    shared_commit_usage: u64,
+}
+
+#[cfg(target_os = "windows")]
 #[link(name = "kernel32")]
 extern "system" {
     fn GetSystemTimes(
@@ -86,32 +147,212 @@ extern "system" {
         lp_user_time: *mut FileTime,
     ) -> i32;
     fn GlobalMemoryStatusEx(lp_buffer: *mut MemoryStatusEx) -> i32;
+    fn CreateToolhelp32Snapshot(dw_flags: u32, th32_process_id: u32) -> *mut c_void;
+    fn Process32FirstW(h_snapshot: *mut c_void, lppe: *mut ProcessEntry32W) -> i32;
+    fn Process32NextW(h_snapshot: *mut c_void, lppe: *mut ProcessEntry32W) -> i32;
+    fn OpenProcess(dw_desired_access: u32, b_inherit_handle: i32, dw_process_id: u32) -> *mut c_void;
+    fn CloseHandle(h_object: *mut c_void) -> i32;
+    fn GetProcessTimes(
+        h_process: *mut c_void,
+        lp_creation_time: *mut FileTime,
+        lp_exit_time: *mut FileTime,
+        lp_kernel_time: *mut FileTime,
+        lp_user_time: *mut FileTime,
+    ) -> i32;
+    fn K32GetProcessMemoryInfo(process: *mut c_void, ppsmem_counters: *mut c_void, cb: u32) -> i32;
 }
 
 #[cfg(target_os = "windows")]
-fn read_windows_telemetry(prev: &mut Option<CpuSample>) -> SystemTelemetry {
-    let mut cpu_percent: f32 = 0.0;
+fn ft_to_u64(ft: &FileTime) -> u64 {
+    ((ft.high as u64) << 32) | (ft.low as u64)
+}
+
+#[cfg(target_os = "windows")]
+fn collect_app_pids(root_pid: u32) -> Vec<u32> {
+    let snap = unsafe { CreateToolhelp32Snapshot(0x0000_0002, 0) };
+    let invalid = -1isize as *mut c_void;
+    if snap.is_null() || snap == invalid {
+        return vec![root_pid];
+    }
+
+    let mut pairs: Vec<(u32, u32)> = Vec::new();
+    let mut entry = ProcessEntry32W {
+        dw_size: std::mem::size_of::<ProcessEntry32W>() as u32,
+        cnt_usage: 0,
+        th32_process_id: 0,
+        th32_default_heap_id: 0,
+        th32_module_id: 0,
+        cnt_threads: 0,
+        th32_parent_process_id: 0,
+        pc_pri_class_base: 0,
+        dw_flags: 0,
+        sz_exe_file: [0u16; 260],
+    };
+
+    if unsafe { Process32FirstW(snap, &mut entry) } != 0 {
+        loop {
+            pairs.push((entry.th32_process_id, entry.th32_parent_process_id));
+            entry.dw_size = std::mem::size_of::<ProcessEntry32W>() as u32;
+            if unsafe { Process32NextW(snap, &mut entry) } == 0 {
+                break;
+            }
+        }
+    }
+    unsafe { CloseHandle(snap) };
+
+    let mut tree = HashSet::new();
+    tree.insert(root_pid);
+    loop {
+        let mut added = false;
+        for &(pid, ppid) in &pairs {
+            if tree.contains(&ppid) && !tree.contains(&pid) {
+                tree.insert(pid);
+                added = true;
+            }
+        }
+        if !added {
+            break;
+        }
+    }
+    tree.into_iter().collect()
+}
+
+#[cfg(target_os = "windows")]
+fn read_process_metrics(pid: u32) -> Option<(u64, u64)> {
+    // PROCESS_QUERY_LIMITED_INFORMATION (0x1000) funciona inclusive nos subprocessos sandboxed do WebView2
+    let handle = unsafe { OpenProcess(0x1000, 0, pid) };
+    if handle.is_null() {
+        return None;
+    }
+
+    let mut creation = FileTime { low: 0, high: 0 };
+    let mut exit = FileTime { low: 0, high: 0 };
+    let mut kernel = FileTime { low: 0, high: 0 };
+    let mut user = FileTime { low: 0, high: 0 };
+    let mut cpu_100ns: u64 = 0;
+
+    if unsafe { GetProcessTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user) } != 0 {
+        cpu_100ns = ft_to_u64(&kernel).saturating_add(ft_to_u64(&user));
+    }
+
+    let mut ram_bytes: u64 = 0;
+    let mut pmc2 = ProcessMemoryCountersEx2 {
+        cb: std::mem::size_of::<ProcessMemoryCountersEx2>() as u32,
+        page_fault_count: 0,
+        peak_working_set_size: 0,
+        working_set_size: 0,
+        quota_peak_paged_pool_usage: 0,
+        quota_paged_pool_usage: 0,
+        quota_peak_non_paged_pool_usage: 0,
+        quota_non_paged_pool_usage: 0,
+        pagefile_usage: 0,
+        peak_pagefile_usage: 0,
+        private_usage: 0,
+        private_working_set_size: 0,
+        shared_commit_usage: 0,
+    };
+
+    if unsafe {
+        K32GetProcessMemoryInfo(
+            handle,
+            (&mut pmc2 as *mut ProcessMemoryCountersEx2) as *mut c_void,
+            pmc2.cb,
+        )
+    } != 0
+        && pmc2.private_working_set_size > 0
+    {
+        ram_bytes = pmc2.private_working_set_size as u64;
+    } else {
+        let mut pmc1 = ProcessMemoryCountersEx {
+            cb: std::mem::size_of::<ProcessMemoryCountersEx>() as u32,
+            page_fault_count: 0,
+            peak_working_set_size: 0,
+            working_set_size: 0,
+            quota_peak_paged_pool_usage: 0,
+            quota_paged_pool_usage: 0,
+            quota_peak_non_paged_pool_usage: 0,
+            quota_non_paged_pool_usage: 0,
+            pagefile_usage: 0,
+            peak_pagefile_usage: 0,
+            private_usage: 0,
+        };
+        if unsafe {
+            K32GetProcessMemoryInfo(
+                handle,
+                (&mut pmc1 as *mut ProcessMemoryCountersEx) as *mut c_void,
+                pmc1.cb,
+            )
+        } != 0
+        {
+            ram_bytes = if pmc1.private_usage > 0 {
+                pmc1.private_usage as u64
+            } else {
+                pmc1.working_set_size as u64
+            };
+        }
+    }
+
+    unsafe { CloseHandle(handle) };
+    Some((cpu_100ns, ram_bytes))
+}
+
+#[cfg(target_os = "windows")]
+fn read_windows_telemetry(monitor: &mut TelemetryMonitor) -> SystemTelemetry {
+    // 1. CPU e RAM da árvore de processos do próprio Open Speak (igual ao Gerenciador de Tarefas)
+    let pids = collect_app_pids(std::process::id());
+    let now = Instant::now();
+    let mut cur_app_times: HashMap<u32, u64> = HashMap::new();
+    let mut total_app_ram_bytes: u64 = 0;
+    let mut delta_app_cpu_100ns: u64 = 0;
+
+    for pid in &pids {
+        if let Some((cpu_100ns, ram_bytes)) = read_process_metrics(*pid) {
+            total_app_ram_bytes = total_app_ram_bytes.saturating_add(ram_bytes);
+            if let Some(&prev_cpu) = monitor.last_app_times.get(pid) {
+                delta_app_cpu_100ns = delta_app_cpu_100ns.saturating_add(cpu_100ns.saturating_sub(prev_cpu));
+            }
+            cur_app_times.insert(*pid, cpu_100ns);
+        }
+    }
+
+    let mut app_cpu_percent: f32 = 0.0;
+    if let Some(prev_instant) = monitor.last_app_instant {
+        let elapsed_100ns = now.duration_since(prev_instant).as_secs_f64() * 10_000_000.0;
+        let num_cpus = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1) as f64;
+        if elapsed_100ns > 0.0 {
+            app_cpu_percent =
+                ((delta_app_cpu_100ns as f64 / (elapsed_100ns * num_cpus)) * 100.0).clamp(0.0, 100.0) as f32;
+        }
+    }
+    monitor.last_app_times = cur_app_times;
+    monitor.last_app_instant = Some(now);
+    let app_ram_mb = total_app_ram_bytes as f64 / (1024.0 * 1024.0);
+
+    // 2. CPU e RAM gerais do sistema (Windows)
+    let mut sys_cpu_percent: f32 = 0.0;
     let mut idle_ft = FileTime { low: 0, high: 0 };
     let mut kernel_ft = FileTime { low: 0, high: 0 };
     let mut user_ft = FileTime { low: 0, high: 0 };
 
     if unsafe { GetSystemTimes(&mut idle_ft, &mut kernel_ft, &mut user_ft) } != 0 {
         let cur = CpuSample {
-            idle: ((idle_ft.high as u64) << 32) | (idle_ft.low as u64),
-            kernel: ((kernel_ft.high as u64) << 32) | (kernel_ft.low as u64),
-            user: ((user_ft.high as u64) << 32) | (user_ft.low as u64),
+            idle: ft_to_u64(&idle_ft),
+            kernel: ft_to_u64(&kernel_ft),
+            user: ft_to_u64(&user_ft),
         };
-        if let Some(last) = *prev {
+        if let Some(last) = monitor.last_sys_cpu {
             let d_idle = cur.idle.saturating_sub(last.idle);
             let d_kernel = cur.kernel.saturating_sub(last.kernel);
             let d_user = cur.user.saturating_sub(last.user);
             let d_total = d_kernel.saturating_add(d_user);
             if d_total > 0 {
                 let d_busy = d_total.saturating_sub(d_idle);
-                cpu_percent = ((d_busy as f64 / d_total as f64) * 100.0).clamp(0.0, 100.0) as f32;
+                sys_cpu_percent = ((d_busy as f64 / d_total as f64) * 100.0).clamp(0.0, 100.0) as f32;
             }
         }
-        *prev = Some(cur);
+        monitor.last_sys_cpu = Some(cur);
     }
 
     let mut mem = MemoryStatusEx {
@@ -126,32 +367,38 @@ fn read_windows_telemetry(prev: &mut Option<CpuSample>) -> SystemTelemetry {
         ull_avail_extended_virtual: 0,
     };
 
-    let mut ram_percent: u32 = 0;
-    let mut ram_used_mb: u64 = 0;
-    let mut ram_total_mb: u64 = 0;
+    let mut sys_ram_percent: u32 = 0;
+    let mut sys_ram_used_gb: f64 = 0.0;
+    let mut sys_ram_total_gb: f64 = 0.0;
 
     if unsafe { GlobalMemoryStatusEx(&mut mem) } != 0 {
-        ram_percent = mem.dw_memory_load;
-        ram_total_mb = mem.ull_total_phys / (1024 * 1024);
-        let used_bytes = mem.ull_total_phys.saturating_sub(mem.ull_avail_phys);
-        ram_used_mb = used_bytes / (1024 * 1024);
+        sys_ram_percent = mem.dw_memory_load;
+        let gb = 1024.0 * 1024.0 * 1024.0;
+        sys_ram_total_gb = mem.ull_total_phys as f64 / gb;
+        sys_ram_used_gb = mem.ull_total_phys.saturating_sub(mem.ull_avail_phys) as f64 / gb;
     }
 
     SystemTelemetry {
-        cpu_percent,
-        ram_percent,
-        ram_used_mb,
-        ram_total_mb,
+        app_cpu_percent,
+        app_ram_mb,
+        app_process_count: pids.len(),
+        sys_cpu_percent,
+        sys_ram_percent,
+        sys_ram_used_gb,
+        sys_ram_total_gb,
     }
 }
 
 #[cfg(not(target_os = "windows"))]
-fn read_windows_telemetry(_prev: &mut Option<CpuSample>) -> SystemTelemetry {
+fn read_windows_telemetry(_monitor: &mut TelemetryMonitor) -> SystemTelemetry {
     SystemTelemetry {
-        cpu_percent: 0.0,
-        ram_percent: 0,
-        ram_used_mb: 0,
-        ram_total_mb: 0,
+        app_cpu_percent: 0.0,
+        app_ram_mb: 0.0,
+        app_process_count: 1,
+        sys_cpu_percent: 0.0,
+        sys_ram_percent: 0,
+        sys_ram_used_gb: 0.0,
+        sys_ram_total_gb: 0.0,
     }
 }
 
@@ -161,10 +408,13 @@ fn get_system_telemetry(cpu_state: State<'_, CpuMonitorState>) -> SystemTelemetr
         return read_windows_telemetry(&mut guard);
     }
     SystemTelemetry {
-        cpu_percent: 0.0,
-        ram_percent: 0,
-        ram_used_mb: 0,
-        ram_total_mb: 0,
+        app_cpu_percent: 0.0,
+        app_ram_mb: 0.0,
+        app_process_count: 1,
+        sys_cpu_percent: 0.0,
+        sys_ram_percent: 0,
+        sys_ram_used_gb: 0.0,
+        sys_ram_total_gb: 0.0,
     }
 }
 
@@ -554,7 +804,7 @@ fn main() {
     tauri::Builder::default()
         .manage(PendingDeepLink(Mutex::new(initial_deep_link)))
         .manage(MouseShortcutsState(Arc::clone(&mouse_shortcuts)))
-        .manage(CpuMonitorState(Mutex::new(None)))
+        .manage(CpuMonitorState(Mutex::new(TelemetryMonitor::default())))
         // Instância única + deep-link openspeak:// quando o app já está aberto
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             if let Some(url) = extract_deep_link(&args) {

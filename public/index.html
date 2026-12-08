@@ -193,7 +193,7 @@
         <span id="telemetry-cpu" class="telemetry-item" title="Uso de CPU do sistema">CPU: --%</span>
         <span id="telemetry-ram" class="telemetry-item" title="Uso de Memória RAM">RAM: --</span>
       </div>
-      <span class="telemetry-brand">Open Speak v2.0.0</span>
+      <span class="telemetry-brand">Open Speak v2.0.1</span>
     </footer>
   </div>
 
@@ -608,6 +608,14 @@
               <span>Exibir barra de telemetria no rodapé</span>
             </label>
 
+            <div class="field" style="margin-top: 4px;">
+              <span>Medição de CPU e Memória RAM</span>
+              <div class="segmented-control">
+                <button type="button" class="seg-btn active" data-telemetry-scope="app">Open Speak (App)</button>
+                <button type="button" class="seg-btn" data-telemetry-scope="system">Sistema (PC inteiro)</button>
+              </div>
+            </div>
+
             <div id="telemetry-sub-options" class="form-stack" style="padding-left: 18px; margin-top: 4px;">
               <label class="checkbox-row">
                 <input id="check-telemetry-voice" type="checkbox" checked />
@@ -686,7 +694,7 @@
           </div>
           <div class="row-between">
             <span class="muted-text">Versão</span>
-            <span class="mono-badge">v2.0.0</span>
+            <span class="mono-badge">v2.0.1</span>
           </div>
         </div>
 
@@ -777,6 +785,6 @@
   <!-- Toast de Notificação -->
   <div id="toast" class="toast hidden" role="status"></div>
 
-  <script type="module" src="/js/app.js?v=16"></script>
+  <script type="module" src="/js/app.js?v=17"></script>
 </body>
 </html>
