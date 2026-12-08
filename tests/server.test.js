@@ -209,10 +209,14 @@ test('Open Speak: cadastro, login, WASM, canais com senha, chat e sinalização 
   bob.send({ type: 'join-channel', channelId: tempChannelId, password: 'ggwp' });
   const bobJoinedTemp = await bob.waitFor((m) => m.type === 'channel-joined');
   assert.equal(bobJoinedTemp.channelId, tempChannelId);
+  const aliceHeardBobJoin = await alice.waitFor((m) => m.type === 'peer-joined' && m.channelId === tempChannelId);
+  assert.equal(aliceHeardBobJoin.user?.nickname, 'Bob');
 
   // Remoção automática ao esvaziar
   alice.send({ type: 'join-channel', channelId: 'lobby' });
   await alice.waitFor((m) => m.type === 'channel-joined' && m.channelId === 'lobby');
+  const bobHeardAliceLeave = await bob.waitFor((m) => m.type === 'peer-left' && m.channelId === tempChannelId);
+  assert.equal(bobHeardAliceLeave.nickname, 'Alice');
   bob.send({ type: 'join-channel', channelId: 'lobby' });
   await bob.waitFor((m) => m.type === 'channel-joined' && m.channelId === 'lobby');
 

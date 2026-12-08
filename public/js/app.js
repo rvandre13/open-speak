@@ -1,5 +1,5 @@
-import { AudioEngine } from './audio.js?v=12';
-import { RtcManager } from './rtc.js?v=12';
+import { AudioEngine } from './audio.js?v=13';
+import { RtcManager } from './rtc.js?v=13';
 
 const PREFS_KEY = 'openspeak_prefs_v1';
 const AUDIO_MIGRATION_VERSION = 3;
@@ -20,6 +20,10 @@ const DEFAULT_PREFS = {
   vadThreshold: 14,
   pttCode: 'KeyV',
   pttLabel: 'V',
+  muteShortcutCode: 'Ctrl+Shift+KeyM',
+  muteShortcutLabel: 'Ctrl+Shift+M',
+  deafenShortcutCode: 'Ctrl+Shift+KeyD',
+  deafenShortcutLabel: 'Ctrl+Shift+D',
   inputDeviceId: 'default',
   outputDeviceId: 'default',
   noiseProfile: 'ai-gamer',
@@ -29,7 +33,6 @@ const DEFAULT_PREFS = {
   autoGainControl: true,
   cuesEnabled: true,
   notificationMode: 'voice',
-  voiceStyle: 'zoeira',
   announceNicknames: true,
   ttsVoiceURI: 'neural:pt-BR-FranciscaNeural',
   ttsVolume: 75,
@@ -118,7 +121,54 @@ function formatKeyCode(code, key) {
   if (code === 'Space') return 'Espaço';
   if (code.startsWith('Key')) return code.slice(3);
   if (code.startsWith('Digit')) return code.slice(5);
-  return (key && key.length === 1 ? key.toUpperCase() : code);
+  if (code.startsWith('Numpad')) return `Num${code.slice(6)}`;
+  return key && key.length === 1 ? key.toUpperCase() : code;
+}
+
+const MODIFIER_CODES = new Set([
+  'ControlLeft',
+  'ControlRight',
+  'ShiftLeft',
+  'ShiftRight',
+  'AltLeft',
+  'AltRight',
+  'MetaLeft',
+  'MetaRight'
+]);
+
+function buildShortcutFromEvent(e) {
+  if (MODIFIER_CODES.has(e.code)) return null;
+  const mods = [];
+  if (e.ctrlKey) mods.push('Ctrl');
+  if (e.altKey) mods.push('Alt');
+  if (e.shiftKey) mods.push('Shift');
+  const code = [...mods, e.code].join('+');
+  const label = [...mods, formatKeyCode(e.code, e.key)].join('+');
+  return { code, label };
+}
+
+function matchesShortcutEvent(e, shortcutCode) {
+  if (!shortcutCode) return false;
+  const parts = shortcutCode.split('+');
+  const keyCode = parts[parts.length - 1];
+  const wantsCtrl = parts.includes('Ctrl');
+  const wantsAlt = parts.includes('Alt');
+  const wantsShift = parts.includes('Shift');
+  return (
+    e.code === keyCode &&
+    Boolean(e.ctrlKey) === wantsCtrl &&
+    Boolean(e.altKey) === wantsAlt &&
+    Boolean(e.shiftKey) === wantsShift &&
+    !e.metaKey
+  );
+}
+
+function isSafeForGlobalShortcut(shortcutCode) {
+  if (!shortcutCode) return false;
+  const parts = shortcutCode.split('+');
+  const key = parts[parts.length - 1];
+  if (parts.includes('Ctrl') || parts.includes('Alt')) return true;
+  return /^(F([1-9]|1\d|2[0-4])|Numpad.+|Insert|Pause|ScrollLock|Home|End|PageUp|PageDown)$/.test(key);
 }
 
 // Elementos DOM
@@ -213,6 +263,11 @@ const el = {
   settingsMicFill: document.getElementById('settings-mic-fill'),
   settingsVadMarker: document.getElementById('settings-vad-marker'),
   btnBindPtt: document.getElementById('btn-bind-ptt'),
+  btnBindMute: document.getElementById('btn-bind-mute'),
+  btnClearMute: document.getElementById('btn-clear-mute'),
+  btnBindDeafen: document.getElementById('btn-bind-deafen'),
+  btnClearDeafen: document.getElementById('btn-clear-deafen'),
+  shortcutsHintText: document.getElementById('shortcuts-hint-text'),
   aiStatusBadge: document.getElementById('ai-status-badge'),
   aiNoiseControls: document.getElementById('ai-noise-controls'),
   checkKeyboardGuard: document.getElementById('check-keyboard-guard'),
@@ -223,7 +278,6 @@ const el = {
   checkEcho: document.getElementById('check-echo'),
   checkAgc: document.getElementById('check-agc'),
   voiceNotifControls: document.getElementById('voice-notif-controls'),
-  selectVoiceStyle: document.getElementById('select-voice-style'),
   selectTtsVoice: document.getElementById('select-tts-voice'),
   checkAnnounceNick: document.getElementById('check-announce-nick'),
   btnTestTts: document.getElementById('btn-test-tts'),
@@ -295,7 +349,8 @@ const state = {
   resetPasswordTarget: null,
   bans: [],
   pendingPasswordChannel: null,
-  bindingPtt: false,
+  bindingTarget: null, // null | 'ptt' | 'mute' | 'deafen'
+  globalShortcutsActive: { ptt: false, mute: false, deafen: false },
   toastTimer: null
 };
 
@@ -410,7 +465,6 @@ function applyPrefsToAudioAndUi() {
   audio.autoGainControl = prefs.autoGainControl;
   audio.setNotificationConfig({
     mode: prefs.notificationMode,
-    style: prefs.voiceStyle,
     announceNicknames: prefs.announceNicknames,
     voiceURI: prefs.ttsVoiceURI,
     volume: prefs.ttsVolume / 100
@@ -431,12 +485,19 @@ function applyPrefsToAudioAndUi() {
   el.vadValueLabel.textContent = `${prefs.vadThreshold}%`;
   el.settingsVadMarker.style.left = `${prefs.vadThreshold}%`;
   el.btnBindPtt.textContent = prefs.pttLabel;
+  if (el.btnBindMute) el.btnBindMute.textContent = prefs.muteShortcutLabel || 'Sem atalho';
+  if (el.btnBindDeafen) el.btnBindDeafen.textContent = prefs.deafenShortcutLabel || 'Sem atalho';
+  el.btnMute.title = prefs.muteShortcutLabel
+    ? `Ligar / Desligar microfone (${prefs.muteShortcutLabel})`
+    : 'Ligar / Desligar microfone';
+  el.btnDeafen.title = prefs.deafenShortcutLabel
+    ? `Ligar / Desligar áudio (${prefs.deafenShortcutLabel})`
+    : 'Ligar / Desligar áudio';
   el.checkKeyboardGuard.checked = prefs.keyboardGuard;
   el.sliderAiStrictness.value = String(prefs.aiSensitivity);
   el.aiStrictnessLabel.textContent = `${prefs.aiSensitivity}%`;
   el.checkEcho.checked = prefs.echoCancellation;
   el.checkAgc.checked = prefs.autoGainControl;
-  el.selectVoiceStyle.value = prefs.voiceStyle;
   el.checkAnnounceNick.checked = prefs.announceNicknames;
   el.sliderTtsVol.value = String(prefs.ttsVolume);
   el.ttsVolLabel.textContent = `${prefs.ttsVolume}%`;
@@ -456,7 +517,7 @@ function applyPrefsToAudioAndUi() {
   el.pttControls.classList.toggle('hidden', prefs.mode !== 'ptt');
   populateTtsVoices();
   updateVoiceModeLabel();
-  syncTauriGlobalPtt();
+  syncTauriGlobalShortcuts();
 }
 
 const NEURAL_VOICE_OPTIONS = [
@@ -827,7 +888,10 @@ function connectWebSocket() {
         syncUrlChannel(msg.currentChannelId);
         appendSystemMessage(`Conectado a ${msg.serverName}.`);
         const initialCh = findChannelById(msg.currentChannelId);
-        audio.notify('self-join', { channelName: initialCh ? initialCh.name : msg.currentChannelId });
+        audio.notify('self-join', {
+          nickname: state.username,
+          channelName: initialCh ? initialCh.name : msg.currentChannelId
+        });
 
         if (audio.muted || audio.deafened) {
           sendWs({ type: 'user-state', muted: audio.muted, deafened: audio.deafened });
@@ -873,10 +937,10 @@ function connectWebSocket() {
         if (msg.movedBy) {
           appendSystemMessage(`Você foi movido para #${chName} por ${msg.movedBy}.`);
           showToast(`Movido para #${chName} por ${msg.movedBy}`);
-          audio.notify('moved', { channelName: chName });
+          audio.notify('moved', { nickname: state.username, channelName: chName });
         } else {
           appendSystemMessage(`Você entrou em #${chName}.`);
-          audio.notify('self-join', { channelName: chName });
+          audio.notify('self-join', { nickname: state.username, channelName: chName });
         }
 
         await rtc.connectToPeers(msg.peers || []);
@@ -972,10 +1036,11 @@ function connectWebSocket() {
       case 'peer-left': {
         if (msg.channelId === state.currentChannelId) {
           const prevUser = findUserById(msg.userId);
+          const leftNick = msg.nickname || prevUser?.nickname || '';
           rtc.removePeer(msg.userId);
-          if (prevUser) {
-            appendSystemMessage(`${prevUser.nickname} saiu da sala.`);
-            audio.notify('peer-leave', { nickname: prevUser.nickname });
+          if (leftNick) {
+            appendSystemMessage(`${leftNick} saiu da sala.`);
+            audio.notify('peer-leave', { nickname: leftNick });
           } else {
             audio.notify('peer-leave');
           }
@@ -2129,11 +2194,16 @@ function openModal(id) {
 
 function closeModal(id) {
   document.getElementById(id)?.classList.add('hidden');
-  if (id === 'modal-settings' && audio.micTesting) {
-    audio.setMicTesting(false);
-    el.btnMicTest.textContent = 'Testar Mic';
-    el.btnMicTest.classList.remove('btn-primary');
-    el.btnMicTest.classList.add('btn-secondary');
+  if (id === 'modal-settings') {
+    if (state.bindingTarget) {
+      cancelShortcutBinding();
+    }
+    if (audio.micTesting) {
+      audio.setMicTesting(false);
+      el.btnMicTest.textContent = 'Testar Mic';
+      el.btnMicTest.classList.remove('btn-primary');
+      el.btnMicTest.classList.add('btn-secondary');
+    }
   }
 }
 
@@ -2575,9 +2645,40 @@ el.sliderVad.addEventListener('input', () => {
   savePrefs(prefs);
 });
 
-el.btnBindPtt.addEventListener('click', () => {
-  state.bindingPtt = true;
-  el.btnBindPtt.textContent = 'Pressione uma tecla...';
+function cancelShortcutBinding() {
+  state.bindingTarget = null;
+  el.btnBindPtt.textContent = prefs.pttLabel;
+  if (el.btnBindMute) el.btnBindMute.textContent = prefs.muteShortcutLabel || 'Sem atalho';
+  if (el.btnBindDeafen) el.btnBindDeafen.textContent = prefs.deafenShortcutLabel || 'Sem atalho';
+}
+
+function startShortcutBinding(target) {
+  cancelShortcutBinding();
+  state.bindingTarget = target;
+  const btn = target === 'ptt' ? el.btnBindPtt : target === 'mute' ? el.btnBindMute : el.btnBindDeafen;
+  if (btn) btn.textContent = 'Pressione a tecla...';
+}
+
+el.btnBindPtt.addEventListener('click', () => startShortcutBinding('ptt'));
+el.btnBindMute?.addEventListener('click', () => startShortcutBinding('mute'));
+el.btnBindDeafen?.addEventListener('click', () => startShortcutBinding('deafen'));
+
+el.btnClearMute?.addEventListener('click', () => {
+  cancelShortcutBinding();
+  prefs.muteShortcutCode = '';
+  prefs.muteShortcutLabel = '';
+  savePrefs(prefs);
+  applyPrefsToAudioAndUi();
+  showToast('Atalho do microfone removido.');
+});
+
+el.btnClearDeafen?.addEventListener('click', () => {
+  cancelShortcutBinding();
+  prefs.deafenShortcutCode = '';
+  prefs.deafenShortcutLabel = '';
+  savePrefs(prefs);
+  applyPrefsToAudioAndUi();
+  showToast('Atalho do áudio removido.');
 });
 
 el.selectInputDevice.addEventListener('change', async () => {
@@ -2617,12 +2718,6 @@ document.querySelectorAll('[data-notif-mode]').forEach((btn) => {
     savePrefs(prefs);
     applyPrefsToAudioAndUi();
   });
-});
-
-el.selectVoiceStyle.addEventListener('change', () => {
-  prefs.voiceStyle = el.selectVoiceStyle.value;
-  audio.setNotificationConfig({ style: prefs.voiceStyle });
-  savePrefs(prefs);
 });
 
 el.selectTtsVoice.addEventListener('change', () => {
@@ -2678,21 +2773,56 @@ function isTypingElement(target) {
 }
 
 window.addEventListener('keydown', (e) => {
-  if (state.bindingPtt) {
+  if (state.bindingTarget) {
     e.preventDefault();
     if (e.code === 'Escape') {
-      state.bindingPtt = false;
-      el.btnBindPtt.textContent = prefs.pttLabel;
+      cancelShortcutBinding();
       return;
     }
-    prefs.pttCode = e.code;
-    prefs.pttLabel = formatKeyCode(e.code, e.key);
-    savePrefs(prefs);
-    state.bindingPtt = false;
-    el.btnBindPtt.textContent = prefs.pttLabel;
-    updateVoiceModeLabel();
-    syncTauriGlobalPtt();
-    showToast(`Push-to-Talk definido para [${prefs.pttLabel}]`);
+
+    if (state.bindingTarget === 'ptt') {
+      if (MODIFIER_CODES.has(e.code)) return;
+      prefs.pttCode = e.code;
+      prefs.pttLabel = formatKeyCode(e.code, e.key);
+      savePrefs(prefs);
+      cancelShortcutBinding();
+      applyPrefsToAudioAndUi();
+      showToast(`Push-to-Talk definido para [${prefs.pttLabel}]`);
+      return;
+    }
+
+    const captured = buildShortcutFromEvent(e);
+    if (!captured) return;
+
+    if (state.bindingTarget === 'mute') {
+      prefs.muteShortcutCode = captured.code;
+      prefs.muteShortcutLabel = captured.label;
+      savePrefs(prefs);
+      cancelShortcutBinding();
+      applyPrefsToAudioAndUi();
+      const globalTip = IS_TAURI
+        ? isSafeForGlobalShortcut(captured.code)
+          ? ' (Global — funciona em jogos!)'
+          : ' (apenas com a janela em foco — use Ctrl/Alt ou F1–F12 para jogos)'
+        : '';
+      showToast(`Atalho do Microfone: [${captured.label}]${globalTip}`);
+      return;
+    }
+
+    if (state.bindingTarget === 'deafen') {
+      prefs.deafenShortcutCode = captured.code;
+      prefs.deafenShortcutLabel = captured.label;
+      savePrefs(prefs);
+      cancelShortcutBinding();
+      applyPrefsToAudioAndUi();
+      const globalTip = IS_TAURI
+        ? isSafeForGlobalShortcut(captured.code)
+          ? ' (Global — funciona em jogos!)'
+          : ' (apenas com a janela em foco — use Ctrl/Alt ou F1–F12 para jogos)'
+        : '';
+      showToast(`Atalho do Áudio: [${captured.label}]${globalTip}`);
+      return;
+    }
     return;
   }
 
@@ -2705,19 +2835,33 @@ window.addEventListener('keydown', (e) => {
   if (isTypingElement(e.target)) return;
 
   if (prefs.mode === 'ptt' && e.code === prefs.pttCode) {
-    if (!e.repeat) audio.setPttPressed(true);
+    if (!IS_TAURI || !state.globalShortcutsActive.ptt) {
+      if (!e.repeat) audio.setPttPressed(true);
+    }
     return;
   }
 
-  if (!e.repeat && !e.ctrlKey && !e.altKey && !e.metaKey) {
-    if (e.code === 'KeyM') toggleMute();
-    else if (e.code === 'KeyD') toggleDeafen();
+  if (!e.repeat && prefs.muteShortcutCode && matchesShortcutEvent(e, prefs.muteShortcutCode)) {
+    if (!IS_TAURI || !state.globalShortcutsActive.mute) {
+      e.preventDefault();
+      toggleMute();
+    }
+    return;
+  }
+
+  if (!e.repeat && prefs.deafenShortcutCode && matchesShortcutEvent(e, prefs.deafenShortcutCode)) {
+    if (!IS_TAURI || !state.globalShortcutsActive.deafen) {
+      e.preventDefault();
+      toggleDeafen();
+    }
   }
 });
 
 window.addEventListener('keyup', (e) => {
   if (prefs.mode === 'ptt' && e.code === prefs.pttCode) {
-    audio.setPttPressed(false);
+    if (!IS_TAURI || !state.globalShortcutsActive.ptt) {
+      audio.setPttPressed(false);
+    }
   }
 });
 
@@ -2725,16 +2869,31 @@ window.addEventListener('blur', () => {
   if (audio.pttPressed) audio.setPttPressed(false);
 });
 
-// Integração opcional com Open Speak Desktop (Tauri) para Push-to-Talk global em jogos em tela cheia
-function syncTauriGlobalPtt() {
+// Integração opcional com Open Speak Desktop (Tauri) para atalhos globais em jogos em tela cheia
+function syncTauriGlobalShortcuts() {
   const tauriCore = window.__TAURI__?.core;
   if (!tauriCore?.invoke) return;
+
+  const muteGlobal = isSafeForGlobalShortcut(prefs.muteShortcutCode) ? prefs.muteShortcutCode : '';
+  const deafenGlobal = isSafeForGlobalShortcut(prefs.deafenShortcutCode) ? prefs.deafenShortcutCode : '';
+
   tauriCore
-    .invoke('set_global_ptt_key', {
-      enabled: prefs.mode === 'ptt',
-      keyCode: prefs.pttCode
+    .invoke('set_global_shortcuts', {
+      pttEnabled: prefs.mode === 'ptt',
+      pttShortcut: prefs.pttCode || '',
+      muteShortcut: muteGlobal,
+      deafenShortcut: deafenGlobal
     })
-    .catch(() => {});
+    .then((res) => {
+      state.globalShortcutsActive = {
+        ptt: Boolean(res?.ptt),
+        mute: Boolean(res?.mute),
+        deafen: Boolean(res?.deafen)
+      };
+    })
+    .catch(() => {
+      state.globalShortcutsActive = { ptt: false, mute: false, deafen: false };
+    });
 }
 
 function initTauriBridge() {
@@ -2747,10 +2906,20 @@ function initTauriBridge() {
     el.pttHintText.textContent =
       'Push-to-Talk Global ativo no Open Speak Desktop — funciona mesmo dentro de jogos em tela cheia!';
   }
+  if (el.shortcutsHintText) {
+    el.shortcutsHintText.textContent =
+      'Atalhos com Ctrl/Alt + tecla, F1–F12 ou Numpad funcionam globalmente no Windows, mesmo dentro de jogos em tela cheia!';
+  }
   tauriEvent.listen('global-ptt', (event) => {
     if (prefs.mode === 'ptt') {
       audio.setPttPressed(Boolean(event.payload?.pressed));
     }
+  });
+  tauriEvent.listen('global-toggle-mute', () => {
+    if (el.modalConnect.classList.contains('hidden')) toggleMute();
+  });
+  tauriEvent.listen('global-toggle-deafen', () => {
+    if (el.modalConnect.classList.contains('hidden')) toggleDeafen();
   });
   tauriEvent.listen('tray-toggle-mute', () => {
     if (state.connected) toggleMute();
@@ -2778,7 +2947,7 @@ function initTauriBridge() {
       handleDeepLinkUrl(event.payload);
     }
   });
-  syncTauriGlobalPtt();
+  syncTauriGlobalShortcuts();
 }
 
 async function handleDeepLinkUrl(rawUrl) {

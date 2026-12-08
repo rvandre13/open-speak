@@ -52,7 +52,6 @@ export class AudioEngine {
     this.autoGainControl = true;
     this.cuesEnabled = true;
     this.notificationMode = 'voice'; // 'off' | 'beeps' | 'voice'
-    this.voiceStyle = 'zoeira'; // 'zoeira' | 'classic'
     this.announceNicknames = true;
     this.ttsVoiceURI = 'neural:pt-BR-FranciscaNeural';
     this.ttsServerOrigin = '';
@@ -771,13 +770,10 @@ export class AudioEngine {
     return this.peerVolumes.has(peerId) ? this.peerVolumes.get(peerId) : 1;
   }
 
-  setNotificationConfig({ mode, style, announceNicknames, voiceURI, volume, serverOrigin } = {}) {
+  setNotificationConfig({ mode, announceNicknames, voiceURI, volume, serverOrigin } = {}) {
     if (mode && ['off', 'beeps', 'voice'].includes(mode)) {
       this.notificationMode = mode;
       this.cuesEnabled = mode !== 'off';
-    }
-    if (style && ['zoeira', 'classic'].includes(style)) {
-      this.voiceStyle = style;
     }
     if (typeof announceNicknames === 'boolean') {
       this.announceNicknames = announceNicknames;
@@ -813,53 +809,15 @@ export class AudioEngine {
     const nick = this.announceNicknames && info.nickname
       ? this.formatNickForSpeech(info.nickname)
       : 'usuário';
-    const channel = info.channelName ? this.formatNickForSpeech(info.channelName) : 'a sala';
 
-    if (this.voiceStyle === 'zoeira') {
-      switch (eventType) {
-        case 'peer-join':
-          return `Ããiinnn, ${nick} connected`;
-        case 'peer-leave':
-          return `${nick} disconnected`;
-        case 'self-join':
-          return `Ããiinnn, entrou em ${channel}`;
-        case 'moved':
-          return `Ããiinnn, você foi movido para ${channel}`;
-        case 'mute':
-          return 'Microfone mutado';
-        case 'unmute':
-          return 'Microfone ativado';
-        case 'deafen':
-          return 'Áudio silenciado';
-        case 'undeafen':
-          return 'Áudio ativado';
-        case 'disconnect':
-          return 'Disconnected';
-        default:
-          return '';
-      }
-    }
-
-    // Estilo Clássico TeamSpeak PT-BR
+    // Apenas entrada e saída de sala usam voz; mutar mic e silenciar áudio usam somente efeito sonoro local
     switch (eventType) {
       case 'peer-join':
+      case 'self-join':
+      case 'moved':
         return `${nick} entrou na sala`;
       case 'peer-leave':
         return `${nick} saiu da sala`;
-      case 'self-join':
-        return `Entrou em ${channel}`;
-      case 'moved':
-        return `Você foi movido para ${channel}`;
-      case 'mute':
-        return 'Microfone mutado';
-      case 'unmute':
-        return 'Microfone ativado';
-      case 'deafen':
-        return 'Áudio silenciado';
-      case 'undeafen':
-        return 'Áudio ativado';
-      case 'disconnect':
-        return 'Desconectado';
       default:
         return '';
     }
@@ -878,15 +836,14 @@ export class AudioEngine {
       ? this.ttsVoiceURI.slice('neural:'.length)
       : 'pt-BR-FranciscaNeural';
 
-    const cacheKey = `${origin}|${voiceId}|${this.voiceStyle}|${text.toLowerCase()}`;
+    const cacheKey = `${origin}|${voiceId}|${text.toLowerCase()}`;
 
     try {
       let blobUrl = this.ttsBlobCache.get(cacheKey);
       if (!blobUrl) {
         const params = new URLSearchParams({
           text,
-          voice: voiceId,
-          style: this.voiceStyle
+          voice: voiceId
         });
         const res = await fetch(`${origin}/api/tts?${params.toString()}`);
         if (!res.ok) return false;
@@ -949,8 +906,8 @@ export class AudioEngine {
       const utter = new SpeechSynthesisUtterance(text);
       utter.lang = 'pt-BR';
       utter.volume = this.ttsVolume;
-      utter.rate = this.voiceStyle === 'zoeira' ? 1.04 : 1.12;
-      utter.pitch = this.voiceStyle === 'zoeira' ? 1.08 : 1.0;
+      utter.rate = 1.08;
+      utter.pitch = 1.0;
 
       const voices = this.getAvailableTtsVoices();
       const chosen =
@@ -995,18 +952,23 @@ export class AudioEngine {
     this.playCue(cueMap[eventType] || eventType);
   }
 
-  playCue(type) {
-    if (this.notificationMode === 'off' || !this.cuesEnabled || !this.ctx || this.ctx.state !== 'running') return;
+  playCue(type, retried = false) {
+    if (this.notificationMode === 'off' || !this.cuesEnabled || !this.ctx) return;
     if (this.deafened && type !== 'deafen' && type !== 'undeafen') return;
+    if (this.ctx.state === 'suspended' && !retried) {
+      this.ctx.resume().then(() => this.playCue(type, true)).catch(() => {});
+      return;
+    }
+    if (this.ctx.state !== 'running') return;
 
     const now = this.ctx.currentTime;
     const patterns = {
       join: [[520, 0, 0.06], [700, 0.065, 0.08]],
       leave: [[620, 0, 0.06], [420, 0.065, 0.09]],
-      mute: [[420, 0, 0.055]],
-      unmute: [[640, 0, 0.055]],
-      deafen: [[360, 0, 0.06], [280, 0.065, 0.08]],
-      undeafen: [[460, 0, 0.06], [680, 0.065, 0.08]],
+      mute: [[520, 0, 0.045], [360, 0.045, 0.065]],
+      unmute: [[420, 0, 0.045], [640, 0.045, 0.065]],
+      deafen: [[380, 0, 0.055], [240, 0.055, 0.085]],
+      undeafen: [[440, 0, 0.055], [700, 0.055, 0.085]],
       'ptt-on': [[760, 0, 0.035]],
       'ptt-off': [[500, 0, 0.035]],
       alert: [[320, 0, 0.09], [240, 0.1, 0.12]]
@@ -1022,7 +984,7 @@ export class AudioEngine {
       osc.frequency.setValueAtTime(freq, now + offset);
 
       gain.gain.setValueAtTime(0.0001, now + offset);
-      gain.gain.linearRampToValueAtTime(0.06, now + offset + 0.01);
+      gain.gain.linearRampToValueAtTime(0.075, now + offset + 0.008);
       gain.gain.exponentialRampToValueAtTime(0.0001, now + offset + duration);
 
       osc.connect(gain);

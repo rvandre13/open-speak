@@ -271,13 +271,12 @@ export function createOpenSpeakServer(overrides = {}) {
     if (reqUrl.pathname === '/api/tts' && req.method === 'GET') {
       const text = reqUrl.searchParams.get('text') || '';
       const voice = reqUrl.searchParams.get('voice') || '';
-      const style = reqUrl.searchParams.get('style') || 'zoeira';
       if (!text.trim()) {
         sendHttpJson(res, 400, { ok: false, error: 'Texto vazio.' });
         return;
       }
       try {
-        const audioBuf = await ttsService.synthesize(text, voice, style);
+        const audioBuf = await ttsService.synthesize(text, voice);
         if (!audioBuf || !audioBuf.length) {
           sendHttpJson(res, 502, { ok: false, error: 'Falha ao gerar voz neural.' });
           return;
@@ -528,14 +527,15 @@ export function createOpenSpeakServer(overrides = {}) {
           }
 
           if (!result.alreadyInChannel) {
+            const joiningUser = roomManager.getUser(userId);
             broadcastChannel(
               result.previousChannelId,
-              { type: 'peer-left', channelId: result.previousChannelId, userId },
+              { type: 'peer-left', channelId: result.previousChannelId, userId, nickname: joiningUser?.nickname || '' },
               userId
             );
             broadcastChannel(
               result.channelId,
-              { type: 'peer-joined', channelId: result.channelId, user: roomManager.getUser(userId) },
+              { type: 'peer-joined', channelId: result.channelId, user: joiningUser },
               userId
             );
           }
@@ -569,9 +569,10 @@ export function createOpenSpeakServer(overrides = {}) {
           if (msg.autoJoin !== false) {
             const joinRes = roomManager.joinChannel(userId, created.channel.id, msg.password);
             if (joinRes.ok && !joinRes.alreadyInChannel) {
+              const creatorUser = roomManager.getUser(userId);
               broadcastChannel(
                 joinRes.previousChannelId,
-                { type: 'peer-left', channelId: joinRes.previousChannelId, userId },
+                { type: 'peer-left', channelId: joinRes.previousChannelId, userId, nickname: creatorUser?.nickname || '' },
                 userId
               );
               broadcastState();
@@ -715,14 +716,15 @@ export function createOpenSpeakServer(overrides = {}) {
               return;
             }
             if (!moveRes.alreadyInChannel) {
+              const movedUser = roomManager.getUser(targetId);
               broadcastChannel(
                 moveRes.previousChannelId,
-                { type: 'peer-left', channelId: moveRes.previousChannelId, userId: targetId },
+                { type: 'peer-left', channelId: moveRes.previousChannelId, userId: targetId, nickname: movedUser?.nickname || targetUser.nickname },
                 targetId
               );
               broadcastChannel(
                 moveRes.channelId,
-                { type: 'peer-joined', channelId: moveRes.channelId, user: roomManager.getUser(targetId) },
+                { type: 'peer-joined', channelId: moveRes.channelId, user: movedUser },
                 targetId
               );
               broadcastState();
@@ -823,6 +825,14 @@ export function createOpenSpeakServer(overrides = {}) {
             broadcastState();
             const fallbackChannel = roomManager.channels.get(delRes.fallbackChannelId);
             for (const movedId of delRes.movedUserIds) {
+              const movedUser = roomManager.getUser(movedId);
+              if (movedUser) {
+                broadcastChannel(
+                  delRes.fallbackChannelId,
+                  { type: 'peer-joined', channelId: delRes.fallbackChannelId, user: movedUser },
+                  movedId
+                );
+              }
               const movedWs = socketsByUserId.get(movedId);
               if (movedWs) {
                 sendJson(movedWs, {
@@ -1043,7 +1053,8 @@ export function createOpenSpeakServer(overrides = {}) {
         broadcastChannel(removed.previousChannelId, {
           type: 'peer-left',
           channelId: removed.previousChannelId,
-          userId
+          userId,
+          nickname: removed.user.nickname
         });
         broadcastState();
       }

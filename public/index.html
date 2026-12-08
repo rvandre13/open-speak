@@ -79,7 +79,7 @@
           </div>
 
           <div class="voice-dock-actions">
-            <button id="btn-mute" class="icon-btn" title="Mutar / Desmutar microfone (M)" aria-pressed="false">
+            <button id="btn-mute" class="icon-btn" title="Mutar / Desmutar microfone (Ctrl+Shift+M)" aria-pressed="false">
               <svg id="icon-mic-on" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
                 <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
@@ -96,7 +96,7 @@
               <span>Mic</span>
             </button>
 
-            <button id="btn-deafen" class="icon-btn" title="Silenciar áudio recebido (D)" aria-pressed="false">
+            <button id="btn-deafen" class="icon-btn" title="Silenciar / Ativar áudio (Ctrl+Shift+D)" aria-pressed="false">
               <svg id="icon-headset-on" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M3 14h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a9 9 0 0 1 18 0v7a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3" />
               </svg>
@@ -347,6 +347,26 @@
           <p id="ptt-hint-text" class="hint-text">Segure esta tecla enquanto a aba do Open Speak estiver em foco para falar.</p>
         </div>
 
+        <!-- Atalhos de Teclado (Microfone e Áudio) -->
+        <div class="panel-box form-stack">
+          <strong style="font-size: 12.5px;">Atalhos de Teclado</strong>
+          <div class="row-between">
+            <span>Ligar / Desligar Microfone</span>
+            <div class="row-gap">
+              <button type="button" id="btn-bind-mute" class="btn-secondary mono-badge">Ctrl+Shift+M</button>
+              <button type="button" id="btn-clear-mute" class="btn-ghost btn-sm" title="Remover atalho">×</button>
+            </div>
+          </div>
+          <div class="row-between">
+            <span>Ligar / Desligar Áudio</span>
+            <div class="row-gap">
+              <button type="button" id="btn-bind-deafen" class="btn-secondary mono-badge">Ctrl+Shift+D</button>
+              <button type="button" id="btn-clear-deafen" class="btn-ghost btn-sm" title="Remover atalho">×</button>
+            </div>
+          </div>
+          <p id="shortcuts-hint-text" class="hint-text">Clique em um atalho e pressione a tecla ou combinação desejada (ex: F8, F9, Ctrl+Shift+M).</p>
+        </div>
+
         <div class="field">
           <div class="row-between">
             <span>Supressão de Ruído e Teclado</span>
@@ -391,7 +411,7 @@
         </div>
 
         <div class="field">
-          <span>Notificações Sonoras (Entrar / Sair / Mute)</span>
+          <span>Notificações Sonoras (Entrar / Sair)</span>
           <div class="segmented-control cols-3">
             <button type="button" class="seg-btn" data-notif-mode="off">Desligado</button>
             <button type="button" class="seg-btn" data-notif-mode="beeps">Bipes sutis</button>
@@ -400,33 +420,25 @@
         </div>
 
         <div id="voice-notif-controls" class="panel-box form-stack">
-          <div class="grid-2">
-            <label class="field">
-              <span>Estilo da fala</span>
-              <select id="select-voice-style">
-                <option value="zoeira">Zoeira ("Ããiinnn, [nick] connected")</option>
-                <option value="classic">Clássico TeamSpeak (PT-BR)</option>
-              </select>
-            </label>
-            <label class="field">
-              <span>Voz (Neural / Sistema)</span>
-              <select id="select-tts-voice"></select>
-            </label>
-          </div>
+          <label class="field">
+            <span>Voz (Neural / Sistema)</span>
+            <select id="select-tts-voice"></select>
+          </label>
 
           <div class="row-between">
             <label class="checkbox-row">
               <input id="check-announce-nick" type="checkbox" checked />
-              <span>Ler o nome do jogador</span>
+              <span>Ler o nome do jogador ao entrar/sair</span>
             </label>
             <button type="button" id="btn-test-tts" class="btn-secondary btn-sm">Testar voz</button>
           </div>
 
           <div class="row-between">
             <label for="slider-tts-vol" class="muted-text">Volume da voz de aviso</label>
-            <span id="tts-vol-label" class="mono-badge">70%</span>
+            <span id="tts-vol-label" class="mono-badge">75%</span>
           </div>
-          <input id="slider-tts-vol" type="range" min="10" max="100" value="70" />
+          <input id="slider-tts-vol" type="range" min="10" max="100" value="75" />
+          <p class="hint-text">Ao entrar na sala, todos escutam "[nome] entrou na sala". Mutar microfone e silenciar áudio usam apenas efeito sonoro local.</p>
         </div>
 
         <div class="row-between panel-box">
@@ -497,7 +509,7 @@
           </div>
           <div class="row-between">
             <span class="muted-text">Versão</span>
-            <span class="mono-badge">v1.4.0</span>
+            <span class="mono-badge">v1.4.1</span>
           </div>
         </div>
 
@@ -577,6 +589,6 @@
   <!-- Toast de Notificação -->
   <div id="toast" class="toast hidden" role="status"></div>
 
-  <script type="module" src="/js/app.js?v=12"></script>
+  <script type="module" src="/js/app.js?v=13"></script>
 </body>
 </html>

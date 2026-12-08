@@ -16,6 +16,13 @@ struct PttPayload {
 }
 
 #[derive(Clone, Serialize)]
+struct GlobalShortcutsResult {
+    ptt: bool,
+    mute: bool,
+    deafen: bool,
+}
+
+#[derive(Clone, Serialize)]
 struct UpdateStatusPayload {
     status: String,
     version: String,
@@ -31,7 +38,7 @@ fn extract_deep_link(args: &[String]) -> Option<String> {
         .cloned()
 }
 
-fn map_js_code_to_shortcut(code: &str) -> String {
+fn map_js_key_part(code: &str) -> String {
     if let Some(letter) = code.strip_prefix("Key") {
         return letter.to_uppercase();
     }
@@ -39,29 +46,88 @@ fn map_js_code_to_shortcut(code: &str) -> String {
         return digit.to_string();
     }
     match code {
+        "Ctrl" | "Control" => "Control".to_string(),
+        "Alt" => "Alt".to_string(),
+        "Shift" => "Shift".to_string(),
         "Space" => "Space".to_string(),
         "Backquote" => "`".to_string(),
         other => other.to_string(),
     }
 }
 
+fn map_js_shortcut_to_tauri(raw: &str) -> String {
+    raw.split('+')
+        .map(|part| map_js_key_part(part.trim()))
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<String>>()
+        .join("+")
+}
+
 #[tauri::command]
-fn set_global_ptt_key(app: AppHandle, enabled: bool, key_code: String) -> Result<(), String> {
+fn set_global_shortcuts(
+    app: AppHandle,
+    ptt_enabled: bool,
+    ptt_shortcut: String,
+    mute_shortcut: String,
+    deafen_shortcut: String,
+) -> Result<GlobalShortcutsResult, String> {
     let gs = app.global_shortcut();
     let _ = gs.unregister_all();
 
-    if !enabled || key_code.trim().is_empty() {
-        return Ok(());
+    let mut result = GlobalShortcutsResult {
+        ptt: false,
+        mute: false,
+        deafen: false,
+    };
+
+    if ptt_enabled && !ptt_shortcut.trim().is_empty() {
+        let shortcut = map_js_shortcut_to_tauri(&ptt_shortcut);
+        if !shortcut.is_empty() {
+            if gs
+                .on_shortcut(shortcut.as_str(), move |app_handle, _shortcut, event| {
+                    let pressed = matches!(event.state(), ShortcutState::Pressed);
+                    let _ = app_handle.emit("global-ptt", PttPayload { pressed });
+                })
+                .is_ok()
+            {
+                result.ptt = true;
+            }
+        }
     }
 
-    let shortcut = map_js_code_to_shortcut(&key_code);
-    gs.on_shortcut(shortcut.as_str(), move |app_handle, _shortcut, event| {
-        let pressed = matches!(event.state(), ShortcutState::Pressed);
-        let _ = app_handle.emit("global-ptt", PttPayload { pressed });
-    })
-    .map_err(|e| format!("Falha ao registrar atalho global '{}': {}", shortcut, e))?;
+    if !mute_shortcut.trim().is_empty() {
+        let shortcut = map_js_shortcut_to_tauri(&mute_shortcut);
+        if !shortcut.is_empty() {
+            if gs
+                .on_shortcut(shortcut.as_str(), move |app_handle, _shortcut, event| {
+                    if matches!(event.state(), ShortcutState::Pressed) {
+                        let _ = app_handle.emit("global-toggle-mute", ());
+                    }
+                })
+                .is_ok()
+            {
+                result.mute = true;
+            }
+        }
+    }
 
-    Ok(())
+    if !deafen_shortcut.trim().is_empty() {
+        let shortcut = map_js_shortcut_to_tauri(&deafen_shortcut);
+        if !shortcut.is_empty() {
+            if gs
+                .on_shortcut(shortcut.as_str(), move |app_handle, _shortcut, event| {
+                    if matches!(event.state(), ShortcutState::Pressed) {
+                        let _ = app_handle.emit("global-toggle-deafen", ());
+                    }
+                })
+                .is_ok()
+            {
+                result.deafen = true;
+            }
+        }
+    }
+
+    Ok(result)
 }
 
 #[tauri::command]
@@ -149,7 +215,10 @@ async fn run_auto_update(app: AppHandle, silent_when_latest: bool) -> Result<Str
                     UpdateStatusPayload {
                         status: "up-to-date".to_string(),
                         version: String::new(),
-                        message: "Open Speak já está na versão mais recente (v1.4.0).".to_string(),
+                        message: format!(
+                            "Open Speak já está na versão mais recente (v{}).",
+                            env!("CARGO_PKG_VERSION")
+                        ),
                         percent: 0,
                     },
                 );
@@ -210,7 +279,7 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
-            set_global_ptt_key,
+            set_global_shortcuts,
             check_for_updates,
             take_pending_deep_link
         ])

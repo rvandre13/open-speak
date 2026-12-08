@@ -32,13 +32,13 @@ export class TtsService {
     return NEURAL_VOICES[0].id;
   }
 
-  async synthesize(rawText, rawVoice, rawStyle = 'zoeira') {
+  async synthesize(rawText, rawVoice) {
     const text = this.sanitizeText(rawText);
     if (!text) return null;
 
     const voice = this.resolveVoice(rawVoice);
-    const rate = rawStyle === 'classic' ? '+10%' : '+4%';
-    const pitch = rawStyle === 'zoeira' ? '+2Hz' : '+0Hz';
+    const rate = '+8%';
+    const pitch = '+0Hz';
     const key = `${voice}|${rate}|${pitch}|${text.toLowerCase()}`;
 
     if (this.cache.has(key)) {
