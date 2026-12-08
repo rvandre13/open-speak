@@ -1,5 +1,5 @@
-import { AudioEngine } from './audio.js?v=13';
-import { RtcManager } from './rtc.js?v=13';
+import { AudioEngine } from './audio.js?v=14';
+import { RtcManager } from './rtc.js?v=14';
 
 const PREFS_KEY = 'openspeak_prefs_v1';
 const AUDIO_MIGRATION_VERSION = 3;
@@ -163,12 +163,47 @@ function matchesShortcutEvent(e, shortcutCode) {
   );
 }
 
+const MOUSE_BUTTON_MAP = {
+  1: { code: 'Mouse3', label: 'Mouse 3' },
+  3: { code: 'Mouse4', label: 'Mouse 4' },
+  4: { code: 'Mouse5', label: 'Mouse 5' }
+};
+
+function buildMouseShortcutFromEvent(e) {
+  const mapped = MOUSE_BUTTON_MAP[e.button];
+  if (!mapped) return null;
+  const mods = [];
+  if (e.ctrlKey) mods.push('Ctrl');
+  if (e.altKey) mods.push('Alt');
+  if (e.shiftKey) mods.push('Shift');
+  return {
+    code: [...mods, mapped.code].join('+'),
+    label: [...mods, mapped.label].join('+')
+  };
+}
+
+function matchesMouseShortcutEvent(e, shortcutCode) {
+  if (!shortcutCode) return false;
+  const mapped = MOUSE_BUTTON_MAP[e.button];
+  if (!mapped) return false;
+  const parts = shortcutCode.split('+');
+  const keyCode = parts[parts.length - 1];
+  if (keyCode !== mapped.code) return false;
+  const wantsCtrl = parts.includes('Ctrl');
+  const wantsAlt = parts.includes('Alt');
+  const wantsShift = parts.includes('Shift');
+  if (wantsCtrl && !e.ctrlKey) return false;
+  if (wantsAlt && !e.altKey) return false;
+  if (wantsShift && !e.shiftKey) return false;
+  return true;
+}
+
 function isSafeForGlobalShortcut(shortcutCode) {
   if (!shortcutCode) return false;
   const parts = shortcutCode.split('+');
   const key = parts[parts.length - 1];
   if (parts.includes('Ctrl') || parts.includes('Alt')) return true;
-  return /^(F([1-9]|1\d|2[0-4])|Numpad.+|Insert|Pause|ScrollLock|Home|End|PageUp|PageDown)$/.test(key);
+  return /^(Mouse[345]|F([1-9]|1\d|2[0-4])|Numpad.+|Insert|Pause|ScrollLock|Home|End|PageUp|PageDown)$/.test(key);
 }
 
 // Elementos DOM
@@ -350,6 +385,7 @@ const state = {
   bans: [],
   pendingPasswordChannel: null,
   bindingTarget: null, // null | 'ptt' | 'mute' | 'deafen'
+  suppressMouseUntil: 0,
   globalShortcutsActive: { ptt: false, mute: false, deafen: false },
   toastTimer: null
 };
@@ -2656,7 +2692,7 @@ function startShortcutBinding(target) {
   cancelShortcutBinding();
   state.bindingTarget = target;
   const btn = target === 'ptt' ? el.btnBindPtt : target === 'mute' ? el.btnBindMute : el.btnBindDeafen;
-  if (btn) btn.textContent = 'Pressione a tecla...';
+  if (btn) btn.textContent = 'Tecla ou Mouse 3/4/5...';
 }
 
 el.btnBindPtt.addEventListener('click', () => startShortcutBinding('ptt'));
@@ -2869,6 +2905,117 @@ window.addEventListener('blur', () => {
   if (audio.pttPressed) audio.setPttPressed(false);
 });
 
+function isMouseShortcutBound(e) {
+  if (!MOUSE_BUTTON_MAP[e.button]) return false;
+  return (
+    (prefs.mode === 'ptt' && matchesMouseShortcutEvent(e, prefs.pttCode)) ||
+    matchesMouseShortcutEvent(e, prefs.muteShortcutCode) ||
+    matchesMouseShortcutEvent(e, prefs.deafenShortcutCode)
+  );
+}
+
+window.addEventListener(
+  'mousedown',
+  (e) => {
+    const mapped = MOUSE_BUTTON_MAP[e.button];
+    if (!mapped) return;
+
+    if (state.bindingTarget) {
+      e.preventDefault();
+      e.stopPropagation();
+      state.suppressMouseUntil = performance.now() + 300;
+
+      if (state.bindingTarget === 'ptt') {
+        prefs.pttCode = mapped.code;
+        prefs.pttLabel = mapped.label;
+        savePrefs(prefs);
+        cancelShortcutBinding();
+        applyPrefsToAudioAndUi();
+        showToast(`Push-to-Talk definido para [${prefs.pttLabel}]`);
+        return;
+      }
+
+      const captured = buildMouseShortcutFromEvent(e);
+      if (!captured) return;
+
+      if (state.bindingTarget === 'mute') {
+        prefs.muteShortcutCode = captured.code;
+        prefs.muteShortcutLabel = captured.label;
+        savePrefs(prefs);
+        cancelShortcutBinding();
+        applyPrefsToAudioAndUi();
+        showToast(`Atalho do Microfone: [${captured.label}]${IS_TAURI ? ' (Global — funciona em jogos!)' : ''}`);
+        return;
+      }
+
+      if (state.bindingTarget === 'deafen') {
+        prefs.deafenShortcutCode = captured.code;
+        prefs.deafenShortcutLabel = captured.label;
+        savePrefs(prefs);
+        cancelShortcutBinding();
+        applyPrefsToAudioAndUi();
+        showToast(`Atalho do Áudio: [${captured.label}]${IS_TAURI ? ' (Global — funciona em jogos!)' : ''}`);
+        return;
+      }
+      return;
+    }
+
+    if (isMouseShortcutBound(e)) {
+      e.preventDefault();
+    }
+
+    if (prefs.mode === 'ptt' && matchesMouseShortcutEvent(e, prefs.pttCode)) {
+      if (!IS_TAURI || !state.globalShortcutsActive.ptt) {
+        audio.setPttPressed(true);
+      }
+      return;
+    }
+
+    if (el.modalConnect.classList.contains('hidden')) {
+      if (matchesMouseShortcutEvent(e, prefs.muteShortcutCode)) {
+        if (!IS_TAURI || !state.globalShortcutsActive.mute) {
+          toggleMute();
+        }
+        return;
+      }
+      if (matchesMouseShortcutEvent(e, prefs.deafenShortcutCode)) {
+        if (!IS_TAURI || !state.globalShortcutsActive.deafen) {
+          toggleDeafen();
+        }
+      }
+    }
+  },
+  true
+);
+
+window.addEventListener(
+  'mouseup',
+  (e) => {
+    if (!MOUSE_BUTTON_MAP[e.button]) return;
+    if (performance.now() < state.suppressMouseUntil || isMouseShortcutBound(e)) {
+      e.preventDefault();
+    }
+    if (prefs.mode === 'ptt' && matchesMouseShortcutEvent(e, prefs.pttCode)) {
+      if (!IS_TAURI || !state.globalShortcutsActive.ptt) {
+        audio.setPttPressed(false);
+      }
+    }
+  },
+  true
+);
+
+window.addEventListener(
+  'auxclick',
+  (e) => {
+    if (!MOUSE_BUTTON_MAP[e.button]) return;
+    if (state.bindingTarget || performance.now() < state.suppressMouseUntil || isMouseShortcutBound(e)) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  },
+  true
+);
+
 // Integração opcional com Open Speak Desktop (Tauri) para atalhos globais em jogos em tela cheia
 function syncTauriGlobalShortcuts() {
   const tauriCore = window.__TAURI__?.core;
@@ -2908,17 +3055,20 @@ function initTauriBridge() {
   }
   if (el.shortcutsHintText) {
     el.shortcutsHintText.textContent =
-      'Atalhos com Ctrl/Alt + tecla, F1–F12 ou Numpad funcionam globalmente no Windows, mesmo dentro de jogos em tela cheia!';
+      'Atalhos com Mouse 3/4/5, Ctrl/Alt + tecla, F1–F12 ou Numpad funcionam globalmente no Windows, mesmo dentro de jogos em tela cheia!';
   }
   tauriEvent.listen('global-ptt', (event) => {
+    if (state.bindingTarget) return;
     if (prefs.mode === 'ptt') {
       audio.setPttPressed(Boolean(event.payload?.pressed));
     }
   });
   tauriEvent.listen('global-toggle-mute', () => {
+    if (state.bindingTarget) return;
     if (el.modalConnect.classList.contains('hidden')) toggleMute();
   });
   tauriEvent.listen('global-toggle-deafen', () => {
+    if (state.bindingTarget) return;
     if (el.modalConnect.classList.contains('hidden')) toggleDeafen();
   });
   tauriEvent.listen('tray-toggle-mute', () => {

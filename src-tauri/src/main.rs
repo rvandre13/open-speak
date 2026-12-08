@@ -1,7 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use serde::Serialize;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
@@ -31,6 +32,144 @@ struct UpdateStatusPayload {
 }
 
 struct PendingDeepLink(Mutex<Option<String>>);
+
+#[cfg(target_os = "windows")]
+#[link(name = "user32")]
+extern "system" {
+    fn GetAsyncKeyState(vkey: i32) -> i16;
+}
+
+#[cfg(target_os = "windows")]
+fn is_vkey_down(vkey: i32) -> bool {
+    unsafe { (GetAsyncKeyState(vkey) as u16 & 0x8000) != 0 }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn is_vkey_down(_vkey: i32) -> bool {
+    false
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct MouseBind {
+    vkey: i32,
+    ctrl: bool,
+    alt: bool,
+    shift: bool,
+}
+
+#[derive(Default, Clone)]
+struct MouseShortcutConfig {
+    version: u64,
+    ptt: Option<MouseBind>,
+    mute: Option<MouseBind>,
+    deafen: Option<MouseBind>,
+}
+
+struct MouseShortcutsState(Arc<Mutex<MouseShortcutConfig>>);
+
+fn parse_mouse_shortcut(raw: &str) -> Option<MouseBind> {
+    let mut vkey: Option<i32> = None;
+    let mut ctrl = false;
+    let mut alt = false;
+    let mut shift = false;
+
+    for part in raw.split('+').map(|p| p.trim()).filter(|p| !p.is_empty()) {
+        match part {
+            "Ctrl" | "Control" => ctrl = true,
+            "Alt" => alt = true,
+            "Shift" => shift = true,
+            "Mouse3" => vkey = Some(0x04), // VK_MBUTTON
+            "Mouse4" => vkey = Some(0x05), // VK_XBUTTON1
+            "Mouse5" => vkey = Some(0x06), // VK_XBUTTON2
+            _ => return None,
+        }
+    }
+
+    vkey.map(|vk| MouseBind {
+        vkey: vk,
+        ctrl,
+        alt,
+        shift,
+    })
+}
+
+fn is_mouse_bind_active(bind: MouseBind) -> bool {
+    if !is_vkey_down(bind.vkey) {
+        return false;
+    }
+    if bind.ctrl && !is_vkey_down(0x11) {
+        return false;
+    }
+    if bind.alt && !is_vkey_down(0x12) {
+        return false;
+    }
+    if bind.shift && !is_vkey_down(0x10) {
+        return false;
+    }
+    true
+}
+
+fn start_mouse_shortcut_watcher(app: AppHandle, shared: Arc<Mutex<MouseShortcutConfig>>) {
+    std::thread::spawn(move || {
+        let mut last_version: u64 = 0;
+        let mut ptt_was_down = false;
+        let mut mute_was_down = false;
+        let mut deafen_was_down = false;
+
+        loop {
+            let cfg = match shared.lock() {
+                Ok(guard) => guard.clone(),
+                Err(_) => {
+                    std::thread::sleep(Duration::from_millis(200));
+                    continue;
+                }
+            };
+
+            if cfg.version != last_version {
+                last_version = cfg.version;
+                // Evita disparo acidental enquanto o usuário ainda está soltando o botão que acabou de bindar
+                mute_was_down = cfg.mute.map(is_mouse_bind_active).unwrap_or(false);
+                deafen_was_down = cfg.deafen.map(is_mouse_bind_active).unwrap_or(false);
+                if cfg.ptt.is_none() && ptt_was_down {
+                    ptt_was_down = false;
+                    let _ = app.emit("global-ptt", PttPayload { pressed: false });
+                }
+            }
+
+            let any_active = cfg.ptt.is_some() || cfg.mute.is_some() || cfg.deafen.is_some();
+            if !any_active {
+                std::thread::sleep(Duration::from_millis(250));
+                continue;
+            }
+
+            if let Some(bind) = cfg.ptt {
+                let down = is_mouse_bind_active(bind);
+                if down != ptt_was_down {
+                    ptt_was_down = down;
+                    let _ = app.emit("global-ptt", PttPayload { pressed: down });
+                }
+            }
+
+            if let Some(bind) = cfg.mute {
+                let down = is_mouse_bind_active(bind);
+                if down && !mute_was_down {
+                    let _ = app.emit("global-toggle-mute", ());
+                }
+                mute_was_down = down;
+            }
+
+            if let Some(bind) = cfg.deafen {
+                let down = is_mouse_bind_active(bind);
+                if down && !deafen_was_down {
+                    let _ = app.emit("global-toggle-deafen", ());
+                }
+                deafen_was_down = down;
+            }
+
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    });
+}
 
 fn extract_deep_link(args: &[String]) -> Option<String> {
     args.iter()
@@ -66,6 +205,7 @@ fn map_js_shortcut_to_tauri(raw: &str) -> String {
 #[tauri::command]
 fn set_global_shortcuts(
     app: AppHandle,
+    mouse_state: State<'_, MouseShortcutsState>,
     ptt_enabled: bool,
     ptt_shortcut: String,
     mute_shortcut: String,
@@ -74,6 +214,7 @@ fn set_global_shortcuts(
     let gs = app.global_shortcut();
     let _ = gs.unregister_all();
 
+    let mut mouse_cfg = MouseShortcutConfig::default();
     let mut result = GlobalShortcutsResult {
         ptt: false,
         mute: false,
@@ -81,50 +222,70 @@ fn set_global_shortcuts(
     };
 
     if ptt_enabled && !ptt_shortcut.trim().is_empty() {
-        let shortcut = map_js_shortcut_to_tauri(&ptt_shortcut);
-        if !shortcut.is_empty() {
-            if gs
-                .on_shortcut(shortcut.as_str(), move |app_handle, _shortcut, event| {
-                    let pressed = matches!(event.state(), ShortcutState::Pressed);
-                    let _ = app_handle.emit("global-ptt", PttPayload { pressed });
-                })
-                .is_ok()
-            {
-                result.ptt = true;
+        if let Some(mbind) = parse_mouse_shortcut(&ptt_shortcut) {
+            mouse_cfg.ptt = Some(mbind);
+            result.ptt = true;
+        } else {
+            let shortcut = map_js_shortcut_to_tauri(&ptt_shortcut);
+            if !shortcut.is_empty() {
+                if gs
+                    .on_shortcut(shortcut.as_str(), move |app_handle, _shortcut, event| {
+                        let pressed = matches!(event.state(), ShortcutState::Pressed);
+                        let _ = app_handle.emit("global-ptt", PttPayload { pressed });
+                    })
+                    .is_ok()
+                {
+                    result.ptt = true;
+                }
             }
         }
     }
 
     if !mute_shortcut.trim().is_empty() {
-        let shortcut = map_js_shortcut_to_tauri(&mute_shortcut);
-        if !shortcut.is_empty() {
-            if gs
-                .on_shortcut(shortcut.as_str(), move |app_handle, _shortcut, event| {
-                    if matches!(event.state(), ShortcutState::Pressed) {
-                        let _ = app_handle.emit("global-toggle-mute", ());
-                    }
-                })
-                .is_ok()
-            {
-                result.mute = true;
+        if let Some(mbind) = parse_mouse_shortcut(&mute_shortcut) {
+            mouse_cfg.mute = Some(mbind);
+            result.mute = true;
+        } else {
+            let shortcut = map_js_shortcut_to_tauri(&mute_shortcut);
+            if !shortcut.is_empty() {
+                if gs
+                    .on_shortcut(shortcut.as_str(), move |app_handle, _shortcut, event| {
+                        if matches!(event.state(), ShortcutState::Pressed) {
+                            let _ = app_handle.emit("global-toggle-mute", ());
+                        }
+                    })
+                    .is_ok()
+                {
+                    result.mute = true;
+                }
             }
         }
     }
 
     if !deafen_shortcut.trim().is_empty() {
-        let shortcut = map_js_shortcut_to_tauri(&deafen_shortcut);
-        if !shortcut.is_empty() {
-            if gs
-                .on_shortcut(shortcut.as_str(), move |app_handle, _shortcut, event| {
-                    if matches!(event.state(), ShortcutState::Pressed) {
-                        let _ = app_handle.emit("global-toggle-deafen", ());
-                    }
-                })
-                .is_ok()
-            {
-                result.deafen = true;
+        if let Some(mbind) = parse_mouse_shortcut(&deafen_shortcut) {
+            mouse_cfg.deafen = Some(mbind);
+            result.deafen = true;
+        } else {
+            let shortcut = map_js_shortcut_to_tauri(&deafen_shortcut);
+            if !shortcut.is_empty() {
+                if gs
+                    .on_shortcut(shortcut.as_str(), move |app_handle, _shortcut, event| {
+                        if matches!(event.state(), ShortcutState::Pressed) {
+                            let _ = app_handle.emit("global-toggle-deafen", ());
+                        }
+                    })
+                    .is_ok()
+                {
+                    result.deafen = true;
+                }
             }
         }
+    }
+
+    if let Ok(mut guard) = mouse_state.0.lock() {
+        mouse_cfg.version = guard.version.wrapping_add(1);
+        *guard = mouse_cfg;
     }
 
     Ok(result)
@@ -259,9 +420,11 @@ fn show_main_window(app: &AppHandle) {
 fn main() {
     let initial_args: Vec<String> = std::env::args().collect();
     let initial_deep_link = extract_deep_link(&initial_args);
+    let mouse_shortcuts = Arc::new(Mutex::new(MouseShortcutConfig::default()));
 
     tauri::Builder::default()
         .manage(PendingDeepLink(Mutex::new(initial_deep_link)))
+        .manage(MouseShortcutsState(Arc::clone(&mouse_shortcuts)))
         // Instância única + deep-link openspeak:// quando o app já está aberto
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             if let Some(url) = extract_deep_link(&args) {
@@ -283,7 +446,8 @@ fn main() {
             check_for_updates,
             take_pending_deep_link
         ])
-        .setup(|app| {
+        .setup(move |app| {
+            start_mouse_shortcut_watcher(app.handle().clone(), Arc::clone(&mouse_shortcuts));
             let show_item = MenuItem::with_id(app, "show", "Abrir Open Speak", true, None::<&str>)?;
             let mute_item = MenuItem::with_id(app, "mute", "Mutar / Desmutar Microfone", true, None::<&str>)?;
             let deafen_item = MenuItem::with_id(app, "deafen", "Silenciar / Ativar Áudio", true, None::<&str>)?;

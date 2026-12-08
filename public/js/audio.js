@@ -810,11 +810,14 @@ export class AudioEngine {
       ? this.formatNickForSpeech(info.nickname)
       : 'usuário';
 
-    // Apenas entrada e saída de sala usam voz; mutar mic e silenciar áudio usam somente efeito sonoro local
+    // Ao entrar em uma sala, o próprio usuário ouve apenas "Conectado";
+    // quem já está na sala ouve "[nick] entrou na sala" / "[nick] saiu da sala".
+    // Mutar mic e silenciar áudio usam somente efeito sonoro local.
     switch (eventType) {
-      case 'peer-join':
       case 'self-join':
       case 'moved':
+        return 'Conectado';
+      case 'peer-join':
         return `${nick} entrou na sala`;
       case 'peer-leave':
         return `${nick} saiu da sala`;
