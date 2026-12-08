@@ -1,0 +1,57 @@
+{
+  "serverName": "Open Speak Server",
+  "host": "0.0.0.0",
+  "port": 3000,
+  "adminToken": "",
+  "maxUsersPerChannel": 16,
+  "tls": {
+    "enabled": false,
+    "certPath": "",
+    "keyPath": ""
+  },
+  "iceServers": [
+    { "urls": "stun:stun.l.google.com:19302" },
+    { "urls": "stun:stun1.l.google.com:19302" },
+    {
+      "urls": "turn:openrelay.metered.ca:80",
+      "username": "openrelayproject",
+      "credential": "openrelayproject"
+    },
+    {
+      "urls": "turn:openrelay.metered.ca:443",
+      "username": "openrelayproject",
+      "credential": "openrelayproject"
+    },
+    {
+      "urls": "turn:openrelay.metered.ca:443?transport=tcp",
+      "username": "openrelayproject",
+      "credential": "openrelayproject"
+    }
+  ],
+  "defaultChannels": [
+    {
+      "id": "lobby",
+      "name": "Lobby",
+      "description": "Sala principal de entrada",
+      "permanent": true
+    },
+    {
+      "id": "squad-1",
+      "name": "Squad 1",
+      "description": "Partida competitiva",
+      "permanent": true
+    },
+    {
+      "id": "squad-2",
+      "name": "Squad 2",
+      "description": "Jogos casuais",
+      "permanent": true
+    },
+    {
+      "id": "afk",
+      "name": "AFK",
+      "description": "Ausente",
+      "permanent": true
+    }
+  ]
+}

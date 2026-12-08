@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: open-speak
+    runtime: node
+    plan: free
+    buildCommand: npm install --omit=dev
+    startCommand: node server/index.js
+    healthCheckPath: /api/health
+    envVars:
+      - key: SERVER_NAME
+        value: Open Speak Server
+      - key: ADMIN_TOKEN
+        generateValue: true

@@ -1,0 +1,1937 @@
+import { AudioEngine } from './audio.js?v=5';
+import { RtcManager } from './rtc.js?v=5';
+
+const PREFS_KEY = 'openspeak_prefs_v1';
+const IS_TAURI = Boolean(
+  window.__TAURI__?.core ||
+    window.location.hostname === 'tauri.localhost' ||
+    window.location.protocol === 'tauri:'
+);
+
+const DEFAULT_PREFS = {
+  nickname: '',
+  serverUrl: '',
+  bookmarks: [],
+  mode: 'vad',
+  vadThreshold: 14,
+  pttCode: 'KeyV',
+  pttLabel: 'V',
+  inputDeviceId: 'default',
+  outputDeviceId: 'default',
+  noiseProfile: 'ai-gamer',
+  keyboardGuard: true,
+  aiSensitivity: 62,
+  echoCancellation: true,
+  autoGainControl: true,
+  cuesEnabled: true,
+  masterVolume: 100,
+  volumesByNick: {},
+  lastNonZeroVolByNick: {}
+};
+
+function loadPrefs() {
+  try {
+    const raw = localStorage.getItem(PREFS_KEY);
+    if (!raw) return { ...DEFAULT_PREFS, bookmarks: [] };
+    const parsed = JSON.parse(raw);
+    return {
+      ...DEFAULT_PREFS,
+      ...parsed,
+      bookmarks: Array.isArray(parsed.bookmarks) ? parsed.bookmarks : [],
+      volumesByNick: { ...(parsed.volumesByNick || {}) },
+      lastNonZeroVolByNick: { ...(parsed.lastNonZeroVolByNick || {}) }
+    };
+  } catch {
+    return { ...DEFAULT_PREFS, bookmarks: [] };
+  }
+}
+
+function normalizeServerOrigin(rawInput) {
+  let value = (rawInput || '').trim();
+  if (!value) {
+    if (!IS_TAURI && /^https?:$/i.test(window.location.protocol)) {
+      return window.location.origin;
+    }
+    return 'http://localhost:3000';
+  }
+  value = value.replace(/\/+$/, '');
+  if (!/^https?:\/\//i.test(value) && !/^wss?:\/\//i.test(value)) {
+    const isLocal = /^(localhost|127\.|192\.168\.|10\.|172\.(1[6-9]|2\d|3[0-1])\.)/i.test(value);
+    value = `${isLocal ? 'http://' : 'https://'}${value}`;
+  }
+  const parsed = new URL(value);
+  const httpProto =
+    parsed.protocol === 'ws:' ? 'http:' : parsed.protocol === 'wss:' ? 'https:' : parsed.protocol;
+  return `${httpProto}//${parsed.host}`;
+}
+
+function buildWsUrlFromOrigin(origin) {
+  const parsed = new URL(origin);
+  const wsProto = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${wsProto}//${parsed.host}/ws`;
+}
+
+function savePrefs(prefs) {
+  try {
+    localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
+  } catch {}
+}
+
+function formatTime(ts) {
+  const d = new Date(ts);
+  return d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+}
+
+function formatKeyCode(code, key) {
+  if (code === 'Space') return 'Espaço';
+  if (code.startsWith('Key')) return code.slice(3);
+  if (code.startsWith('Digit')) return code.slice(5);
+  return (key && key.length === 1 ? key.toUpperCase() : code);
+}
+
+// Elementos DOM
+const el = {
+  serverName: document.getElementById('server-name'),
+  connectionPill: document.getElementById('connection-pill'),
+  connectionText: document.getElementById('connection-text'),
+  pingBadge: document.getElementById('ping-badge'),
+  onlineCount: document.getElementById('online-count'),
+  btnResetAudio: document.getElementById('btn-reset-audio'),
+  btnAdmin: document.getElementById('btn-admin'),
+  btnChangeNick: document.getElementById('btn-change-nick'),
+
+  audioBanner: document.getElementById('audio-banner'),
+  audioBannerText: document.getElementById('audio-banner-text'),
+  btnRetryMic: document.getElementById('btn-retry-mic'),
+
+  channelTree: document.getElementById('channel-tree'),
+  btnNewChannel: document.getElementById('btn-new-channel'),
+
+  selfSpeakingDot: document.getElementById('self-speaking-dot'),
+  selfNickname: document.getElementById('self-nickname'),
+  voiceModeLabel: document.getElementById('voice-mode-label'),
+  dockMicFill: document.getElementById('dock-mic-fill'),
+  sliderMasterVol: document.getElementById('slider-master-vol'),
+  masterVolLabel: document.getElementById('master-vol-label'),
+
+  btnMute: document.getElementById('btn-mute'),
+  iconMicOn: document.getElementById('icon-mic-on'),
+  iconMicOff: document.getElementById('icon-mic-off'),
+  btnDeafen: document.getElementById('btn-deafen'),
+  iconHeadsetOn: document.getElementById('icon-headset-on'),
+  iconHeadsetOff: document.getElementById('icon-headset-off'),
+  btnSettings: document.getElementById('btn-settings'),
+  btnDisconnect: document.getElementById('btn-disconnect'),
+
+  activeChannelName: document.getElementById('active-channel-name'),
+  activeChannelDesc: document.getElementById('active-channel-desc'),
+  activeChannelPeers: document.getElementById('active-channel-peers'),
+  btnCopyLink: document.getElementById('btn-copy-link'),
+  chatMessages: document.getElementById('chat-messages'),
+  chatForm: document.getElementById('chat-form'),
+  chatInput: document.getElementById('chat-input'),
+  btnChatSend: document.getElementById('btn-chat-send'),
+
+  modalConnect: document.getElementById('modal-connect'),
+  formConnect: document.getElementById('form-connect'),
+  inputNickname: document.getElementById('input-nickname'),
+  inputServerUrl: document.getElementById('input-server-url'),
+  btnSaveBookmark: document.getElementById('btn-save-bookmark'),
+  bookmarksSection: document.getElementById('bookmarks-section'),
+  bookmarksList: document.getElementById('bookmarks-list'),
+  checkEnableMic: document.getElementById('check-enable-mic'),
+  pttHintText: document.getElementById('ptt-hint-text'),
+
+  modalNewChannel: document.getElementById('modal-new-channel'),
+  formNewChannel: document.getElementById('form-new-channel'),
+  inputChannelName: document.getElementById('input-channel-name'),
+  inputChannelDesc: document.getElementById('input-channel-desc'),
+  inputChannelPass: document.getElementById('input-channel-pass'),
+
+  modalPassword: document.getElementById('modal-password'),
+  passwordModalTitle: document.getElementById('password-modal-title'),
+  formPassword: document.getElementById('form-password'),
+  inputJoinPassword: document.getElementById('input-join-password'),
+  passwordError: document.getElementById('password-error'),
+
+  modalSettings: document.getElementById('modal-settings'),
+  selectInputDevice: document.getElementById('select-input-device'),
+  selectOutputDevice: document.getElementById('select-output-device'),
+  vadControls: document.getElementById('vad-controls'),
+  pttControls: document.getElementById('ptt-controls'),
+  sliderVad: document.getElementById('slider-vad'),
+  vadValueLabel: document.getElementById('vad-value-label'),
+  settingsMicFill: document.getElementById('settings-mic-fill'),
+  settingsVadMarker: document.getElementById('settings-vad-marker'),
+  btnBindPtt: document.getElementById('btn-bind-ptt'),
+  aiStatusBadge: document.getElementById('ai-status-badge'),
+  aiNoiseControls: document.getElementById('ai-noise-controls'),
+  checkKeyboardGuard: document.getElementById('check-keyboard-guard'),
+  sliderAiStrictness: document.getElementById('slider-ai-strictness'),
+  aiStrictnessLabel: document.getElementById('ai-strictness-label'),
+  aiVadProbLabel: document.getElementById('ai-vad-prob-label'),
+  aiVadProbFill: document.getElementById('ai-vad-prob-fill'),
+  checkEcho: document.getElementById('check-echo'),
+  checkAgc: document.getElementById('check-agc'),
+  checkCues: document.getElementById('check-cues'),
+  btnMicTest: document.getElementById('btn-mic-test'),
+  btnRefreshDevices: document.getElementById('btn-refresh-devices'),
+
+  modalAdmin: document.getElementById('modal-admin'),
+  formAdmin: document.getElementById('form-admin'),
+  inputAdminToken: document.getElementById('input-admin-token'),
+  adminError: document.getElementById('admin-error'),
+
+  modalBans: document.getElementById('modal-bans'),
+  bansList: document.getElementById('bans-list'),
+  contextMenu: document.getElementById('context-menu'),
+
+  toast: document.getElementById('toast')
+};
+
+const prefs = loadPrefs();
+const INITIAL_CHANNEL_ID = new URLSearchParams(window.location.search).get('canal') || null;
+
+const state = {
+  ws: null,
+  connected: false,
+  intentionalDisconnect: false,
+  reconnectTimer: null,
+  pingTimer: null,
+  keepaliveWorker: null,
+  releaseTabLock: null,
+  sessionAdminToken: '',
+  serverOrigin: '',
+  userId: null,
+  role: 'user',
+  currentChannelId: null,
+  serverState: { channels: [], totalUsers: 0 },
+  draggingUser: null,
+  bans: [],
+  pendingPasswordChannel: null,
+  bindingPtt: false,
+  toastTimer: null
+};
+
+const audio = new AudioEngine({
+  onSpeakingChange(isSpeaking) {
+    el.selfSpeakingDot.classList.toggle('speaking', isSpeaking);
+    updateUserSpeakingDot(state.userId, isSpeaking);
+    sendWs({ type: 'user-state', speaking: isSpeaking });
+  },
+  onLevelChange(percent, aiVadPercent = 0) {
+    el.dockMicFill.style.width = `${percent}%`;
+    if (!el.modalSettings.classList.contains('hidden')) {
+      el.settingsMicFill.style.width = `${percent}%`;
+      el.aiVadProbFill.style.width = `${aiVadPercent}%`;
+      el.aiVadProbLabel.textContent = `${aiVadPercent}%`;
+    }
+  },
+  onAiStatusChange(ready, error) {
+    if (ready) {
+      el.aiStatusBadge.textContent = 'IA RNNoise ativa';
+      el.aiStatusBadge.classList.add('ai-status-ok');
+    } else {
+      el.aiStatusBadge.textContent = error ? 'IA indisponível' : 'IA inativa';
+      el.aiStatusBadge.classList.remove('ai-status-ok');
+    }
+  },
+  onAudioInterrupted(interrupted) {
+    if (interrupted && state.connected) {
+      el.audioBannerText.textContent = 'Áudio pausado pelo sistema (ex: outro app reproduziu som). Clique para retomar.';
+      el.btnRetryMic.textContent = 'Retomar áudio';
+      el.audioBanner.classList.remove('hidden');
+    } else if (!interrupted && audio.micAvailable) {
+      el.btnRetryMic.textContent = 'Ativar microfone';
+      el.audioBanner.classList.add('hidden');
+    }
+  },
+  onMicNeedsRecovery() {
+    if (!state.connected) return;
+    setTimeout(() => {
+      if (state.connected && audio.micWanted && !audio.micAvailable) {
+        audio.rebuildAudioContext().catch(() => {});
+      }
+    }, 600);
+  },
+  async onAudioRebuilt() {
+    updateVoiceModeLabel();
+    syncVoiceButtons();
+    await rtc.attachLocalStreamToExistingPeers();
+  }
+});
+
+const rtc = new RtcManager({
+  getLocalStream: () => audio.getOutboundStream(),
+  sendSignal: (targetId, data) => sendWs({ type: 'signal', targetId, data }),
+  onRemoteStream: (peerId, stream) => {
+    const user = findUserById(peerId);
+    if (user && prefs.volumesByNick[user.nickname] !== undefined) {
+      audio.setPeerVolume(peerId, prefs.volumesByNick[user.nickname]);
+    }
+    audio.attachRemoteStream(peerId, stream);
+  },
+  onPeerRemoved: (peerId) => {
+    audio.detachRemoteStream(peerId);
+  },
+  onPeerStateChange: (peerId, connState) => {
+    const dot = document.querySelector(`[data-rtc-dot="${peerId}"]`);
+    if (dot) {
+      dot.className = `rtc-dot ${connState === 'connected' ? 'connected' : connState === 'failed' ? 'failed' : ''}`;
+      dot.title = `WebRTC: ${connState}`;
+    }
+  }
+});
+
+// Aplicar preferências iniciais no motor de áudio e UI
+function applyPrefsToAudioAndUi() {
+  audio.setMode(prefs.mode);
+  audio.setVadThreshold(prefs.vadThreshold);
+  audio.setNoiseProfile(prefs.noiseProfile);
+  audio.setKeyboardGuard(prefs.keyboardGuard);
+  audio.setAiSensitivity(prefs.aiSensitivity / 100);
+  audio.inputDeviceId = prefs.inputDeviceId;
+  audio.outputDeviceId = prefs.outputDeviceId;
+  audio.echoCancellation = prefs.echoCancellation;
+  audio.autoGainControl = prefs.autoGainControl;
+  audio.cuesEnabled = prefs.cuesEnabled;
+  audio.setMasterVolume(prefs.masterVolume / 100);
+
+  el.inputNickname.value = prefs.nickname || '';
+  el.inputServerUrl.value =
+    prefs.serverUrl ||
+    (!IS_TAURI && /^https?:$/i.test(window.location.protocol)
+      ? window.location.origin
+      : 'http://localhost:3000');
+  el.sliderMasterVol.value = String(prefs.masterVolume);
+  el.masterVolLabel.textContent = `${prefs.masterVolume}%`;
+  renderBookmarks();
+  el.sliderVad.value = String(prefs.vadThreshold);
+  el.vadValueLabel.textContent = `${prefs.vadThreshold}%`;
+  el.settingsVadMarker.style.left = `${prefs.vadThreshold}%`;
+  el.btnBindPtt.textContent = prefs.pttLabel;
+  el.checkKeyboardGuard.checked = prefs.keyboardGuard;
+  el.sliderAiStrictness.value = String(prefs.aiSensitivity);
+  el.aiStrictnessLabel.textContent = `${prefs.aiSensitivity}%`;
+  el.checkEcho.checked = prefs.echoCancellation;
+  el.checkAgc.checked = prefs.autoGainControl;
+  el.checkCues.checked = prefs.cuesEnabled;
+
+  document.querySelectorAll('[data-tx-mode]').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.txMode === prefs.mode);
+  });
+  document.querySelectorAll('[data-noise-profile]').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.noiseProfile === prefs.noiseProfile);
+  });
+  el.aiNoiseControls.classList.toggle('hidden', prefs.noiseProfile !== 'ai-gamer');
+  el.vadControls.classList.toggle('hidden', prefs.mode !== 'vad');
+  el.pttControls.classList.toggle('hidden', prefs.mode !== 'ptt');
+  updateVoiceModeLabel();
+  syncTauriGlobalPtt();
+}
+
+function updateVoiceModeLabel() {
+  if (audio.serverMuted) {
+    el.voiceModeLabel.textContent = 'Mutado pelo Admin';
+  } else if (audio.deafened) {
+    el.voiceModeLabel.textContent = 'Áudio silenciado';
+  } else if (audio.muted) {
+    el.voiceModeLabel.textContent = 'Microfone mutado';
+  } else if (!audio.micAvailable) {
+    el.voiceModeLabel.textContent = 'Modo ouvinte';
+  } else if (prefs.mode === 'ptt') {
+    el.voiceModeLabel.textContent = `PTT [${prefs.pttLabel}]`;
+  } else {
+    const aiTag = prefs.noiseProfile === 'ai-gamer' ? ' • IA' : '';
+    el.voiceModeLabel.textContent = `VAD (${prefs.vadThreshold}%)${aiTag}`;
+  }
+}
+
+function syncAdminButton() {
+  const isAdmin = state.role === 'admin';
+  el.btnAdmin.textContent = isAdmin ? 'ADMIN' : 'Admin';
+  el.btnAdmin.classList.toggle('btn-admin-active', isAdmin);
+  el.btnAdmin.title = isAdmin ? 'Você é Administrador do servidor' : 'Autenticar como Administrador';
+}
+
+function showToast(message, isError = false) {
+  clearTimeout(state.toastTimer);
+  el.toast.textContent = message;
+  el.toast.classList.toggle('error', isError);
+  el.toast.classList.remove('hidden');
+  state.toastTimer = setTimeout(() => {
+    el.toast.classList.add('hidden');
+  }, 3200);
+}
+
+function setConnectionUi(status, label) {
+  el.connectionPill.className = `status-pill ${status}`;
+  el.connectionText.textContent = label;
+  const enabled = status === 'online';
+  el.chatInput.disabled = !enabled;
+  el.btnChatSend.disabled = !enabled;
+}
+
+function sendWs(payload) {
+  if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+    state.ws.send(JSON.stringify(payload));
+  }
+}
+
+function findUserById(userId) {
+  for (const ch of state.serverState.channels) {
+    const found = ch.users.find((u) => u.id === userId);
+    if (found) return found;
+  }
+  return null;
+}
+
+function findChannelById(channelId) {
+  return state.serverState.channels.find((ch) => ch.id === channelId) || null;
+}
+
+function updateUserSpeakingDot(userId, isSpeaking) {
+  if (!userId) return;
+  const dot = document.querySelector(`[data-speaking-dot="${userId}"]`);
+  if (dot) {
+    dot.classList.toggle('speaking', isSpeaking);
+  }
+}
+
+function syncUrlChannel(channelId) {
+  if (!channelId || IS_TAURI) return;
+  try {
+    const url = new URL(window.location.href);
+    url.searchParams.set('canal', channelId);
+    window.history.replaceState({}, '', url.toString());
+  } catch {}
+}
+
+function getChannelShareUrl(channelId) {
+  const base = state.serverOrigin || normalizeServerOrigin(el.inputServerUrl.value);
+  const url = new URL(base);
+  if (channelId) url.searchParams.set('canal', channelId);
+  return url.toString();
+}
+
+function renderBookmarks() {
+  el.bookmarksList.replaceChildren();
+  if (!prefs.bookmarks.length) {
+    el.bookmarksSection.classList.add('hidden');
+    return;
+  }
+  el.bookmarksSection.classList.remove('hidden');
+
+  for (const url of prefs.bookmarks) {
+    const item = document.createElement('div');
+    item.className = 'bookmark-item';
+
+    const label = document.createElement('span');
+    label.className = 'bookmark-url';
+    label.textContent = url;
+    label.title = url;
+
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'channel-del-btn';
+    del.textContent = '×';
+    del.title = 'Remover favorito';
+    del.addEventListener('click', (e) => {
+      e.stopPropagation();
+      prefs.bookmarks = prefs.bookmarks.filter((b) => b !== url);
+      savePrefs(prefs);
+      renderBookmarks();
+    });
+
+    item.addEventListener('click', () => {
+      el.inputServerUrl.value = url;
+      showToast('Servidor selecionado dos favoritos.');
+    });
+
+    item.append(label, del);
+    el.bookmarksList.appendChild(item);
+  }
+}
+
+function acquireTabLock() {
+  if (state.releaseTabLock || !navigator.locks?.request) return;
+  navigator.locks
+    .request('openspeak-voice-session', { mode: 'shared' }, () => {
+      return new Promise((resolve) => {
+        state.releaseTabLock = () => {
+          state.releaseTabLock = null;
+          resolve();
+        };
+      });
+    })
+    .catch(() => {});
+}
+
+function releaseTabLock() {
+  if (state.releaseTabLock) {
+    state.releaseTabLock();
+  }
+}
+
+function connectWebSocket() {
+  clearTimeout(state.reconnectTimer);
+  if (state.ws && (state.ws.readyState === WebSocket.OPEN || state.ws.readyState === WebSocket.CONNECTING)) {
+    return;
+  }
+  state.intentionalDisconnect = false;
+  setConnectionUi('connecting', 'Conectando...');
+
+  let wsUrl;
+  try {
+    state.serverOrigin = normalizeServerOrigin(prefs.serverUrl || el.inputServerUrl.value);
+    wsUrl = buildWsUrlFromOrigin(state.serverOrigin);
+  } catch {
+    showToast('Endereço de servidor inválido.', true);
+    setConnectionUi('offline', 'Offline');
+    openModal('modal-connect');
+    return;
+  }
+
+  const ws = new WebSocket(wsUrl);
+  state.ws = ws;
+
+  ws.onopen = () => {
+    acquireTabLock();
+    sendWs({
+      type: 'hello',
+      nickname: prefs.nickname,
+      channelId: state.currentChannelId || INITIAL_CHANNEL_ID
+    });
+    startPingLoop();
+  };
+
+  ws.onmessage = async (event) => {
+    let msg;
+    try {
+      msg = JSON.parse(event.data);
+    } catch {
+      return;
+    }
+
+    switch (msg.type) {
+      case 'welcome': {
+        state.connected = true;
+        state.userId = msg.userId;
+        state.role = 'user';
+        state.currentChannelId = msg.currentChannelId;
+        state.serverState = msg.state;
+        audio.setServerMuted(false);
+        rtc.setIceServers(msg.iceServers);
+
+        el.serverName.textContent = msg.serverName;
+        el.selfNickname.textContent = prefs.nickname;
+        setConnectionUi('online', 'Conectado');
+        syncAdminButton();
+        syncVoiceButtons();
+
+        renderChannelTree();
+        renderActiveChannelHeader();
+        renderChatHistory(msg.messages || []);
+        syncUrlChannel(msg.currentChannelId);
+        appendSystemMessage(`Conectado a ${msg.serverName}.`);
+        audio.playCue('join');
+
+        if (audio.muted || audio.deafened) {
+          sendWs({ type: 'user-state', muted: audio.muted, deafened: audio.deafened });
+        }
+
+        if (state.sessionAdminToken) {
+          sendWs({ type: 'auth-admin', token: state.sessionAdminToken });
+        }
+
+        if (Array.isArray(msg.peers) && msg.peers.length > 0) {
+          await rtc.connectToPeers(msg.peers);
+        }
+
+        if (msg.passwordRequiredChannel) {
+          handleChannelClick(msg.passwordRequiredChannel);
+        }
+        break;
+      }
+
+      case 'state': {
+        state.serverState = msg.state;
+        renderChannelTree();
+        renderActiveChannelHeader();
+        break;
+      }
+
+      case 'speaking': {
+        updateUserSpeakingDot(msg.userId, msg.speaking);
+        break;
+      }
+
+      case 'channel-joined': {
+        state.currentChannelId = msg.channelId;
+        closeContextMenu();
+        closeModal('modal-password');
+        renderChannelTree();
+        renderActiveChannelHeader();
+        renderChatHistory(msg.messages || []);
+        syncUrlChannel(msg.channelId);
+
+        const ch = findChannelById(msg.channelId);
+        const chName = msg.channelName || (ch ? ch.name : msg.channelId);
+        if (msg.movedBy) {
+          appendSystemMessage(`Você foi movido para #${chName} por ${msg.movedBy}.`);
+          showToast(`Movido para #${chName} por ${msg.movedBy}`);
+        } else {
+          appendSystemMessage(`Você entrou em #${chName}.`);
+        }
+        audio.playCue('join');
+
+        await rtc.connectToPeers(msg.peers || []);
+        break;
+      }
+
+      case 'admin-auth': {
+        state.role = msg.role === 'admin' ? 'admin' : 'user';
+        syncAdminButton();
+        closeModal('modal-admin');
+        renderChannelTree();
+        if (state.role === 'admin') {
+          showToast(
+            msg.by
+              ? `Você foi promovido a Admin por ${msg.by}!`
+              : 'Admin ativo! Arraste usuários ou use o botão direito.'
+          );
+        } else {
+          showToast('Permissões de Administrador removidas.');
+        }
+        break;
+      }
+
+      case 'server-muted': {
+        audio.setServerMuted(Boolean(msg.serverMuted));
+        syncVoiceButtons();
+        audio.playCue(msg.serverMuted ? 'alert' : 'unmute');
+        showToast(
+          msg.serverMuted
+            ? `Seu microfone foi mutado pelo Admin (${msg.by}).`
+            : `Seu microfone foi liberado pelo Admin (${msg.by}).`,
+          Boolean(msg.serverMuted)
+        );
+        break;
+      }
+
+      case 'kicked': {
+        state.intentionalDisconnect = true;
+        audio.playCue('alert');
+        showToast(`Você foi kickado por ${msg.by}: ${msg.reason}`, true);
+        appendSystemMessage(`Kickado por ${msg.by}: ${msg.reason}`);
+        break;
+      }
+
+      case 'banned': {
+        state.intentionalDisconnect = true;
+        audio.playCue('alert');
+        showToast(`Você foi banido por ${msg.by}: ${msg.reason}`, true);
+        appendSystemMessage(`Banido por ${msg.by}: ${msg.reason}`);
+        break;
+      }
+
+      case 'bans-list': {
+        state.bans = Array.isArray(msg.bans) ? msg.bans : [];
+        renderBansList();
+        break;
+      }
+
+      case 'peer-joined': {
+        if (msg.channelId === state.currentChannelId && msg.user) {
+          appendSystemMessage(`${msg.user.nickname} entrou na sala.`);
+          audio.playCue('join');
+        }
+        break;
+      }
+
+      case 'peer-left': {
+        if (msg.channelId === state.currentChannelId) {
+          const prevUser = findUserById(msg.userId);
+          rtc.removePeer(msg.userId);
+          if (prevUser) {
+            appendSystemMessage(`${prevUser.nickname} saiu da sala.`);
+          }
+          audio.playCue('leave');
+        }
+        break;
+      }
+
+      case 'signal': {
+        await rtc.handleSignal(msg.fromId, msg.data);
+        break;
+      }
+
+      case 'chat': {
+        if (msg.channelId === state.currentChannelId && msg.message) {
+          appendChatMessage(msg.message);
+        }
+        break;
+      }
+
+      case 'pong': {
+        if (typeof msg.ts === 'number') {
+          const rtt = Math.max(1, Math.round(performance.now() - msg.ts));
+          el.pingBadge.textContent = `${rtt} ms`;
+        }
+        break;
+      }
+
+      case 'error': {
+        if (msg.code === 'WRONG_PASSWORD') {
+          el.passwordError.textContent = msg.message || 'Senha incorreta.';
+          el.passwordError.classList.remove('hidden');
+          el.inputJoinPassword.select();
+        } else if (msg.code === 'INVALID_ADMIN_TOKEN') {
+          state.sessionAdminToken = '';
+          el.adminError.textContent = msg.message || 'Token inválido.';
+          el.adminError.classList.remove('hidden');
+          el.inputAdminToken.select();
+        } else {
+          showToast(msg.message || 'Erro no servidor.', true);
+        }
+        break;
+      }
+    }
+  };
+
+  ws.onclose = () => {
+    stopPingLoop();
+    state.connected = false;
+    state.ws = null;
+    rtc.closeAll();
+    el.pingBadge.textContent = '-- ms';
+
+    if (state.intentionalDisconnect) {
+      releaseTabLock();
+      state.sessionAdminToken = '';
+      setConnectionUi('offline', 'Offline');
+      el.serverName.textContent = 'Desconectado';
+      el.onlineCount.textContent = '0 online';
+      el.channelTree.replaceChildren();
+      openModal('modal-connect');
+    } else {
+      setConnectionUi('connecting', 'Reconectando...');
+      state.reconnectTimer = setTimeout(connectWebSocket, 1800);
+    }
+  };
+
+  ws.onerror = () => {
+    ws.close();
+  };
+}
+
+function startPingLoop() {
+  stopPingLoop();
+  const sendPing = () => sendWs({ type: 'ping', ts: performance.now() });
+  sendPing();
+
+  if (typeof Worker !== 'undefined') {
+    try {
+      const worker = new Worker('/js/keepaliveWorker.js');
+      worker.onmessage = (event) => {
+        if (event.data?.type === 'tick') {
+          sendPing();
+        }
+      };
+      worker.postMessage({ type: 'start', intervalMs: 5000 });
+      state.keepaliveWorker = worker;
+      return;
+    } catch {}
+  }
+
+  state.pingTimer = setInterval(sendPing, 5000);
+}
+
+function stopPingLoop() {
+  if (state.keepaliveWorker) {
+    try {
+      state.keepaliveWorker.postMessage({ type: 'stop' });
+      state.keepaliveWorker.terminate();
+    } catch {}
+    state.keepaliveWorker = null;
+  }
+  clearInterval(state.pingTimer);
+  state.pingTimer = null;
+}
+
+const IS_MOBILE = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+let hiddenAt = 0;
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    hiddenAt = Date.now();
+    return;
+  }
+
+  const wasHiddenMs = hiddenAt ? Date.now() - hiddenAt : 0;
+  hiddenAt = 0;
+
+  if (!state.connected && !state.intentionalDisconnect && prefs.nickname && el.modalConnect.classList.contains('hidden')) {
+    connectWebSocket();
+    return;
+  }
+
+  if (state.connected) {
+    sendWs({ type: 'ping', ts: performance.now() });
+    // Em celulares (Android/iOS), sair para outro app (ex: WhatsApp) revoga o foco de áudio do navegador;
+    // ao voltar para a aba, reconstruímos o motor de áudio + renegociamos WebRTC automaticamente.
+    if (IS_MOBILE && wasHiddenMs >= 1000) {
+      audio
+        .rebuildAudioContext()
+        .then(() => rtc.renegotiateAll())
+        .catch(() => {});
+    } else {
+      audio.recoverAudio().catch(() => {});
+    }
+  }
+});
+
+window.addEventListener('focus', () => {
+  if (state.connected) {
+    audio.recoverAudio().catch(() => {});
+  }
+});
+
+window.addEventListener('pointerdown', () => {
+  if (audio.ctx && audio.ctx.state !== 'running') {
+    audio.recoverAudio().catch(() => {});
+  }
+}, { passive: true });
+
+if (navigator.mediaDevices && 'ondevicechange' in navigator.mediaDevices) {
+  navigator.mediaDevices.addEventListener('devicechange', () => {
+    if (state.connected) {
+      setTimeout(() => audio.rebuildAudioContext().catch(() => {}), 500);
+    }
+  });
+}
+
+window.addEventListener('online', () => {
+  if (!state.connected && !state.intentionalDisconnect && prefs.nickname && el.modalConnect.classList.contains('hidden')) {
+    connectWebSocket();
+  }
+});
+
+async function setupMicrophone(showBannerOnFail = true) {
+  try {
+    await audio.initMicrophone();
+    el.audioBanner.classList.add('hidden');
+    updateVoiceModeLabel();
+    await rtc.attachLocalStreamToExistingPeers();
+    await populateAudioDevices();
+    return true;
+  } catch (err) {
+    updateVoiceModeLabel();
+    if (showBannerOnFail) {
+      el.audioBannerText.textContent = `Modo ouvinte: ${err.message || 'não foi possível acessar o microfone.'}`;
+      el.audioBanner.classList.remove('hidden');
+    }
+    return false;
+  }
+}
+
+async function populateAudioDevices() {
+  const { inputs, outputs, supportsOutputSelection } = await audio.listDevices();
+
+  el.selectInputDevice.replaceChildren();
+  const defIn = document.createElement('option');
+  defIn.value = 'default';
+  defIn.textContent = 'Padrão do sistema';
+  el.selectInputDevice.appendChild(defIn);
+
+  inputs.forEach((dev, idx) => {
+    if (dev.deviceId === 'default') return;
+    const opt = document.createElement('option');
+    opt.value = dev.deviceId;
+    opt.textContent = dev.label || `Microfone ${idx + 1}`;
+    el.selectInputDevice.appendChild(opt);
+  });
+  el.selectInputDevice.value = prefs.inputDeviceId || 'default';
+
+  el.selectOutputDevice.replaceChildren();
+  if (!supportsOutputSelection) {
+    const opt = document.createElement('option');
+    opt.value = 'default';
+    opt.textContent = 'Controlado pelo navegador';
+    el.selectOutputDevice.appendChild(opt);
+    el.selectOutputDevice.disabled = true;
+  } else {
+    el.selectOutputDevice.disabled = false;
+    const defOut = document.createElement('option');
+    defOut.value = 'default';
+    defOut.textContent = 'Padrão do sistema';
+    el.selectOutputDevice.appendChild(defOut);
+
+    outputs.forEach((dev, idx) => {
+      if (dev.deviceId === 'default') return;
+      const opt = document.createElement('option');
+      opt.value = dev.deviceId;
+      opt.textContent = dev.label || `Saída de áudio ${idx + 1}`;
+      el.selectOutputDevice.appendChild(opt);
+    });
+    el.selectOutputDevice.value = prefs.outputDeviceId || 'default';
+  }
+}
+
+// Renderização da Árvore de Canais com Drag & Drop + Menu de Contexto (Botão Direito)
+function renderChannelTree() {
+  el.onlineCount.textContent = `${state.serverState.totalUsers || 0} online`;
+  const fragment = document.createDocumentFragment();
+
+  for (const ch of state.serverState.channels) {
+    const node = document.createElement('div');
+    node.className = 'channel-node';
+    node.dataset.channelId = ch.id;
+
+    // Alvo de soltar (Drag & Drop para mover usuário entre salas)
+    node.addEventListener('dragover', (e) => {
+      if (!state.draggingUser || state.draggingUser.fromChannelId === ch.id) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      node.classList.add('drop-target');
+    });
+
+    node.addEventListener('dragleave', (e) => {
+      if (!node.contains(e.relatedTarget)) {
+        node.classList.remove('drop-target');
+      }
+    });
+
+    node.addEventListener('drop', (e) => {
+      e.preventDefault();
+      node.classList.remove('drop-target');
+      const dragged = state.draggingUser;
+      state.draggingUser = null;
+      if (!dragged || dragged.fromChannelId === ch.id) return;
+
+      if (dragged.userId === state.userId) {
+        handleChannelClick(ch);
+      } else if (state.role === 'admin') {
+        sendWs({
+          type: 'admin-action',
+          action: 'move',
+          targetUserId: dragged.userId,
+          targetChannelId: ch.id
+        });
+      }
+    });
+
+    const row = document.createElement('div');
+    row.className = `channel-row ${ch.id === state.currentChannelId ? 'active' : ''}`;
+    row.setAttribute('role', 'treeitem');
+    row.dataset.channelId = ch.id;
+    row.title = ch.description || ch.name;
+
+    const left = document.createElement('div');
+    left.className = 'channel-row-left';
+
+    const icon = document.createElement('span');
+    icon.className = 'channel-icon';
+    icon.innerHTML = ch.hasPassword
+      ? '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>'
+      : '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>';
+
+    const name = document.createElement('span');
+    name.className = 'channel-name';
+    name.textContent = ch.name;
+
+    left.append(icon, name);
+
+    const meta = document.createElement('div');
+    meta.className = 'channel-meta';
+
+    if (!ch.permanent) {
+      const tempTag = document.createElement('span');
+      tempTag.className = 'temp-tag';
+      tempTag.textContent = 'temp';
+      meta.appendChild(tempTag);
+    }
+
+    const count = document.createElement('span');
+    count.className = 'channel-count';
+    count.textContent = `${ch.userCount}/${ch.maxUsers}`;
+    meta.appendChild(count);
+
+    row.append(left, meta);
+    row.addEventListener('click', () => handleChannelClick(ch));
+    row.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      openChannelContextMenu(ch, e.clientX, e.clientY);
+    });
+    node.appendChild(row);
+
+    if (ch.users.length > 0) {
+      const ul = document.createElement('ul');
+      ul.className = 'channel-users';
+
+      for (const user of ch.users) {
+        const isSelf = user.id === state.userId;
+        const inMyChannel = ch.id === state.currentChannelId;
+        const canDrag = isSelf || state.role === 'admin';
+
+        const li = document.createElement('li');
+        li.className = `user-row${canDrag ? ' draggable-user' : ''}`;
+        li.dataset.userId = user.id;
+
+        if (canDrag) {
+          li.draggable = true;
+          li.title = isSelf
+            ? 'Arraste para outra sala para trocar de canal'
+            : 'Arraste para mover de sala • Botão direito para opções';
+
+          li.addEventListener('dragstart', (e) => {
+            state.draggingUser = { userId: user.id, fromChannelId: ch.id };
+            li.classList.add('dragging');
+            e.dataTransfer.effectAllowed = 'move';
+            e.dataTransfer.setData('text/plain', user.id);
+            closeContextMenu();
+          });
+
+          li.addEventListener('dragend', () => {
+            state.draggingUser = null;
+            li.classList.remove('dragging');
+            document.querySelectorAll('.channel-node.drop-target').forEach((n) => {
+              n.classList.remove('drop-target');
+            });
+          });
+        } else if (!isSelf) {
+          li.title = 'Clique com o botão direito para volume e opções';
+        }
+
+        if (!isSelf) {
+          li.addEventListener('contextmenu', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            openUserContextMenu(user, ch, e.clientX, e.clientY);
+          });
+        }
+
+        const main = document.createElement('div');
+        main.className = 'user-row-main';
+
+        const uLeft = document.createElement('div');
+        uLeft.className = 'user-left';
+
+        const dot = document.createElement('span');
+        dot.className = 'speaking-dot';
+        dot.dataset.speakingDot = user.id;
+        if (user.deafened) dot.classList.add('deafened');
+        else if (user.muted || user.serverMuted) dot.classList.add('muted');
+        else if (user.speaking) dot.classList.add('speaking');
+
+        const nick = document.createElement('span');
+        nick.className = 'user-nick';
+        nick.textContent = user.nickname;
+
+        uLeft.append(dot, nick);
+
+        if (user.role === 'admin') {
+          const adminTag = document.createElement('span');
+          adminTag.className = 'admin-badge';
+          adminTag.textContent = 'ADMIN';
+          uLeft.appendChild(adminTag);
+        }
+
+        if (isSelf) {
+          const tag = document.createElement('span');
+          tag.className = 'user-self-tag';
+          tag.textContent = '(você)';
+          uLeft.appendChild(tag);
+        }
+
+        const badges = document.createElement('div');
+        badges.className = 'user-badges';
+
+        if (user.serverMuted) {
+          const chip = document.createElement('span');
+          chip.className = 'state-chip';
+          chip.textContent = 'S-MUTE';
+          chip.title = 'Mutado pelo administrador';
+          badges.appendChild(chip);
+        } else if (user.deafened) {
+          const chip = document.createElement('span');
+          chip.className = 'state-chip';
+          chip.textContent = 'DEAF';
+          badges.appendChild(chip);
+        } else if (user.muted) {
+          const chip = document.createElement('span');
+          chip.className = 'state-chip';
+          chip.textContent = 'MUTE';
+          badges.appendChild(chip);
+        }
+
+        if (!isSelf) {
+          const savedGain =
+            prefs.volumesByNick[user.nickname] !== undefined
+              ? prefs.volumesByNick[user.nickname]
+              : audio.getPeerVolume(user.id);
+          const pct = Math.round(savedGain * 100);
+
+          if (pct === 0) {
+            const muteChip = document.createElement('span');
+            muteChip.className = 'local-vol-chip muted-local';
+            muteChip.textContent = 'SILENC.';
+            muteChip.title = 'Mutado localmente por você';
+            badges.appendChild(muteChip);
+          } else if (pct !== 100) {
+            const volChip = document.createElement('span');
+            volChip.className = 'local-vol-chip';
+            volChip.textContent = `${pct}%`;
+            volChip.title = `Volume individual: ${pct}%`;
+            badges.appendChild(volChip);
+          }
+
+          if (inMyChannel) {
+            const rtcState = rtc.getPeerState(user.id) || 'connecting';
+            const rtcDot = document.createElement('span');
+            rtcDot.dataset.rtcDot = user.id;
+            rtcDot.className = `rtc-dot ${rtcState === 'connected' ? 'connected' : rtcState === 'failed' ? 'failed' : ''}`;
+            rtcDot.title = `WebRTC: ${rtcState}`;
+            badges.appendChild(rtcDot);
+          }
+        }
+
+        main.append(uLeft, badges);
+        li.appendChild(main);
+        ul.appendChild(li);
+      }
+
+      node.appendChild(ul);
+    }
+
+    fragment.appendChild(node);
+  }
+
+  el.channelTree.replaceChildren(fragment);
+}
+
+// Menu de Contexto (Botão Direito)
+function positionContextMenu(x, y) {
+  el.contextMenu.classList.remove('hidden');
+  const rect = el.contextMenu.getBoundingClientRect();
+  const maxX = window.innerWidth - rect.width - 10;
+  const maxY = window.innerHeight - rect.height - 10;
+  el.contextMenu.style.left = `${Math.max(8, Math.min(x, maxX))}px`;
+  el.contextMenu.style.top = `${Math.max(8, Math.min(y, maxY))}px`;
+}
+
+function closeContextMenu() {
+  el.contextMenu.classList.add('hidden');
+  el.contextMenu.replaceChildren();
+}
+
+function setLocalUserVolume(user, gain) {
+  audio.setPeerVolume(user.id, gain);
+  prefs.volumesByNick[user.nickname] = gain;
+  if (gain > 0) {
+    prefs.lastNonZeroVolByNick[user.nickname] = gain;
+  }
+  savePrefs(prefs);
+  renderChannelTree();
+}
+
+function openUserContextMenu(user, channel, x, y) {
+  const frag = document.createDocumentFragment();
+
+  const header = document.createElement('div');
+  header.className = 'ctx-header';
+  const title = document.createElement('span');
+  title.className = 'ctx-title';
+  title.textContent = user.nickname;
+  header.appendChild(title);
+
+  if (user.role === 'admin') {
+    const tag = document.createElement('span');
+    tag.className = 'admin-badge';
+    tag.textContent = 'ADMIN';
+    header.appendChild(tag);
+  }
+  frag.appendChild(header);
+
+  // Volume Individual (0%–200%)
+  const currentGain =
+    prefs.volumesByNick[user.nickname] !== undefined
+      ? prefs.volumesByNick[user.nickname]
+      : audio.getPeerVolume(user.id);
+  const currentPct = Math.round(currentGain * 100);
+
+  const volBox = document.createElement('div');
+  volBox.className = 'ctx-volume-box';
+  volBox.addEventListener('click', (e) => e.stopPropagation());
+
+  const volRow = document.createElement('div');
+  volRow.className = 'row-between';
+  const volText = document.createElement('span');
+  volText.className = 'muted-text';
+  volText.textContent = 'Volume do usuário';
+  const volValue = document.createElement('span');
+  volValue.className = 'mono-badge';
+  volValue.textContent = `${currentPct}%`;
+  volRow.append(volText, volValue);
+
+  const slider = document.createElement('input');
+  slider.type = 'range';
+  slider.min = '0';
+  slider.max = '200';
+  slider.value = String(currentPct);
+  slider.addEventListener('input', () => {
+    const gain = Number(slider.value) / 100;
+    volValue.textContent = `${slider.value}%`;
+    setLocalUserVolume(user, gain);
+  });
+
+  volBox.append(volRow, slider);
+  frag.appendChild(volBox);
+
+  // Mutar localmente (só para você)
+  const isLocallyMuted = currentPct === 0;
+  const btnLocalMute = document.createElement('button');
+  btnLocalMute.type = 'button';
+  btnLocalMute.className = 'ctx-item';
+  btnLocalMute.textContent = isLocallyMuted ? 'Desmutar para mim' : 'Mutar para mim';
+  btnLocalMute.addEventListener('click', () => {
+    if (isLocallyMuted) {
+      const restore = prefs.lastNonZeroVolByNick[user.nickname] || 1;
+      setLocalUserVolume(user, restore);
+    } else {
+      setLocalUserVolume(user, 0);
+    }
+    closeContextMenu();
+  });
+  frag.appendChild(btnLocalMute);
+
+  // Opções de Administrador
+  if (state.role === 'admin') {
+    const div1 = document.createElement('div');
+    div1.className = 'ctx-divider';
+    frag.appendChild(div1);
+
+    const secLabel = document.createElement('div');
+    secLabel.className = 'ctx-section-label';
+    secLabel.textContent = 'Administração';
+    frag.appendChild(secLabel);
+
+    if (channel.id !== state.currentChannelId && state.currentChannelId) {
+      const btnPull = document.createElement('button');
+      btnPull.type = 'button';
+      btnPull.className = 'ctx-item';
+      btnPull.textContent = 'Puxar para minha sala';
+      btnPull.addEventListener('click', () => {
+        sendWs({
+          type: 'admin-action',
+          action: 'move',
+          targetUserId: user.id,
+          targetChannelId: state.currentChannelId
+        });
+        closeContextMenu();
+      });
+      frag.appendChild(btnPull);
+    }
+
+    const btnSrvMute = document.createElement('button');
+    btnSrvMute.type = 'button';
+    btnSrvMute.className = 'ctx-item';
+    btnSrvMute.textContent = user.serverMuted ? 'Liberar microfone (Server)' : 'Mutar no servidor';
+    btnSrvMute.addEventListener('click', () => {
+      sendWs({
+        type: 'admin-action',
+        action: 'server-mute',
+        targetUserId: user.id,
+        value: !user.serverMuted
+      });
+      closeContextMenu();
+    });
+    frag.appendChild(btnSrvMute);
+
+    const btnRole = document.createElement('button');
+    btnRole.type = 'button';
+    btnRole.className = 'ctx-item';
+    btnRole.textContent = user.role === 'admin' ? 'Remover Admin' : 'Promover a Admin';
+    btnRole.addEventListener('click', () => {
+      sendWs({
+        type: 'admin-action',
+        action: 'set-role',
+        targetUserId: user.id,
+        value: user.role === 'admin' ? 'user' : 'admin'
+      });
+      closeContextMenu();
+    });
+    frag.appendChild(btnRole);
+
+    const div2 = document.createElement('div');
+    div2.className = 'ctx-divider';
+    frag.appendChild(div2);
+
+    const btnKick = document.createElement('button');
+    btnKick.type = 'button';
+    btnKick.className = 'ctx-item danger';
+    btnKick.textContent = 'Kickar do servidor';
+    btnKick.addEventListener('click', () => {
+      sendWs({
+        type: 'admin-action',
+        action: 'kick',
+        targetUserId: user.id,
+        reason: 'Removido pelo administrador'
+      });
+      closeContextMenu();
+    });
+    frag.appendChild(btnKick);
+
+    const btnBan = document.createElement('button');
+    btnBan.type = 'button';
+    btnBan.className = 'ctx-item danger';
+    btnBan.textContent = 'Banir do servidor (IP)';
+    btnBan.addEventListener('click', () => {
+      sendWs({
+        type: 'admin-action',
+        action: 'ban',
+        targetUserId: user.id,
+        reason: 'Banido pelo administrador'
+      });
+      showToast(`${user.nickname} foi banido do servidor.`);
+      closeContextMenu();
+    });
+    frag.appendChild(btnBan);
+  }
+
+  el.contextMenu.replaceChildren(frag);
+  positionContextMenu(x, y);
+}
+
+function openChannelContextMenu(channel, x, y) {
+  const frag = document.createDocumentFragment();
+
+  const header = document.createElement('div');
+  header.className = 'ctx-header';
+  const title = document.createElement('span');
+  title.className = 'ctx-title';
+  title.textContent = `# ${channel.name}`;
+  header.appendChild(title);
+  frag.appendChild(header);
+
+  if (channel.id !== state.currentChannelId) {
+    const btnJoin = document.createElement('button');
+    btnJoin.type = 'button';
+    btnJoin.className = 'ctx-item';
+    btnJoin.textContent = 'Entrar na sala';
+    btnJoin.addEventListener('click', () => {
+      handleChannelClick(channel);
+      closeContextMenu();
+    });
+    frag.appendChild(btnJoin);
+  }
+
+  const btnLink = document.createElement('button');
+  btnLink.type = 'button';
+  btnLink.className = 'ctx-item';
+  btnLink.textContent = 'Copiar link direto da sala';
+  btnLink.addEventListener('click', async () => {
+    const url = getChannelShareUrl(channel.id);
+    try {
+      await navigator.clipboard.writeText(url);
+      showToast(`Link de #${channel.name} copiado!`);
+    } catch {
+      showToast(url);
+    }
+    closeContextMenu();
+  });
+  frag.appendChild(btnLink);
+
+  if (state.role === 'admin' && channel.id !== 'lobby') {
+    const div = document.createElement('div');
+    div.className = 'ctx-divider';
+    frag.appendChild(div);
+
+    const btnDel = document.createElement('button');
+    btnDel.type = 'button';
+    btnDel.className = 'ctx-item danger';
+    btnDel.textContent = 'Remover sala';
+    btnDel.addEventListener('click', () => {
+      sendWs({ type: 'admin-action', action: 'delete-channel', targetChannelId: channel.id });
+      closeContextMenu();
+    });
+    frag.appendChild(btnDel);
+  }
+
+  el.contextMenu.replaceChildren(frag);
+  positionContextMenu(x, y);
+}
+
+function renderBansList() {
+  el.bansList.replaceChildren();
+  if (!state.bans.length) {
+    const empty = document.createElement('p');
+    empty.className = 'muted-text';
+    empty.textContent = 'Nenhum usuário banido neste servidor.';
+    el.bansList.appendChild(empty);
+    return;
+  }
+
+  for (const ban of state.bans) {
+    const row = document.createElement('div');
+    row.className = 'ban-row';
+
+    const info = document.createElement('div');
+    info.className = 'ban-info';
+    const title = document.createElement('strong');
+    title.textContent = `${ban.nickname} (${ban.ip})`;
+    const sub = document.createElement('span');
+    sub.className = 'muted-text';
+    sub.textContent = `${ban.reason} • por ${ban.by}`;
+    info.append(title, sub);
+
+    const btnUnban = document.createElement('button');
+    btnUnban.type = 'button';
+    btnUnban.className = 'btn-secondary btn-sm';
+    btnUnban.textContent = 'Desbanir';
+    btnUnban.addEventListener('click', () => {
+      sendWs({ type: 'admin-action', action: 'unban', ip: ban.ip });
+      showToast(`${ban.nickname} desbanido.`);
+    });
+
+    row.append(info, btnUnban);
+    el.bansList.appendChild(row);
+  }
+}
+
+document.addEventListener('click', (e) => {
+  if (!el.contextMenu.classList.contains('hidden') && !el.contextMenu.contains(e.target)) {
+    closeContextMenu();
+  }
+});
+window.addEventListener('resize', closeContextMenu);
+el.channelTree.addEventListener('scroll', closeContextMenu);
+
+function renderActiveChannelHeader() {
+  const ch = findChannelById(state.currentChannelId);
+  if (!ch) return;
+  el.activeChannelName.textContent = `# ${ch.name}`;
+  el.activeChannelDesc.textContent = ch.description || 'Canal de voz em tempo real.';
+  el.activeChannelPeers.textContent = `${ch.userCount} ${ch.userCount === 1 ? 'na sala' : 'na sala'}`;
+  el.chatInput.placeholder = `Enviar mensagem em #${ch.name}...`;
+}
+
+function renderChatHistory(messages) {
+  el.chatMessages.replaceChildren();
+  for (const m of messages) {
+    appendChatMessage(m);
+  }
+}
+
+function appendSystemMessage(text) {
+  const div = document.createElement('div');
+  div.className = 'chat-system';
+  div.textContent = `[${formatTime(Date.now())}] ${text}`;
+  el.chatMessages.appendChild(div);
+  el.chatMessages.scrollTop = el.chatMessages.scrollHeight;
+}
+
+function appendLinkifiedText(container, text) {
+  const urlRegex = /(https?:\/\/[^\s]+)/g;
+  let lastIndex = 0;
+  let match;
+
+  while ((match = urlRegex.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      container.appendChild(document.createTextNode(text.slice(lastIndex, match.index)));
+    }
+    const a = document.createElement('a');
+    a.href = match[0];
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    a.textContent = match[0];
+    container.appendChild(a);
+    lastIndex = urlRegex.lastIndex;
+  }
+
+  if (lastIndex < text.length) {
+    container.appendChild(document.createTextNode(text.slice(lastIndex)));
+  }
+}
+
+function appendChatMessage(message) {
+  const wrap = document.createElement('div');
+  wrap.className = 'chat-msg';
+
+  const head = document.createElement('div');
+  head.className = 'chat-msg-head';
+
+  const author = document.createElement('span');
+  author.className = `chat-author ${message.userId === state.userId ? 'self' : ''}`;
+  author.textContent = message.nickname;
+
+  const time = document.createElement('span');
+  time.className = 'chat-time';
+  time.textContent = formatTime(message.timestamp);
+
+  head.append(author, time);
+
+  const body = document.createElement('div');
+  body.className = 'chat-body';
+  appendLinkifiedText(body, message.text);
+
+  wrap.append(head, body);
+  el.chatMessages.appendChild(wrap);
+  el.chatMessages.scrollTop = el.chatMessages.scrollHeight;
+}
+
+// Ações de Canal e Controles de Voz
+function handleChannelClick(channel) {
+  if (!state.connected) return;
+  if (channel.id === state.currentChannelId) return;
+
+  if (channel.hasPassword) {
+    state.pendingPasswordChannel = channel;
+    el.passwordModalTitle.textContent = `Entrar em #${channel.name}`;
+    el.inputJoinPassword.value = '';
+    el.passwordError.classList.add('hidden');
+    openModal('modal-password');
+    el.inputJoinPassword.focus();
+  } else {
+    sendWs({ type: 'join-channel', channelId: channel.id });
+  }
+}
+
+function toggleMute() {
+  const nextMuted = !audio.muted;
+  audio.setMuted(nextMuted);
+  audio.playCue(nextMuted ? 'mute' : 'unmute');
+  syncVoiceButtons();
+  sendWs({ type: 'user-state', muted: nextMuted });
+}
+
+function toggleDeafen() {
+  const nextDeaf = !audio.deafened;
+  audio.setDeafened(nextDeaf);
+  audio.playCue(nextDeaf ? 'deafen' : 'undeafen');
+  syncVoiceButtons();
+  sendWs({ type: 'user-state', deafened: nextDeaf });
+}
+
+function syncVoiceButtons() {
+  el.btnMute.classList.toggle('active-danger', audio.muted);
+  el.btnMute.setAttribute('aria-pressed', String(audio.muted));
+  el.iconMicOn.classList.toggle('hidden', audio.muted);
+  el.iconMicOff.classList.toggle('hidden', !audio.muted);
+
+  el.btnDeafen.classList.toggle('active-danger', audio.deafened);
+  el.btnDeafen.setAttribute('aria-pressed', String(audio.deafened));
+  el.iconHeadsetOn.classList.toggle('hidden', audio.deafened);
+  el.iconHeadsetOff.classList.toggle('hidden', !audio.deafened);
+
+  el.selfSpeakingDot.classList.toggle('muted', audio.muted && !audio.deafened);
+  el.selfSpeakingDot.classList.toggle('deafened', audio.deafened);
+  updateVoiceModeLabel();
+}
+
+// Modais
+function openModal(id) {
+  document.getElementById(id)?.classList.remove('hidden');
+}
+
+function closeModal(id) {
+  document.getElementById(id)?.classList.add('hidden');
+  if (id === 'modal-settings' && audio.micTesting) {
+    audio.setMicTesting(false);
+    el.btnMicTest.textContent = 'Testar Mic';
+    el.btnMicTest.classList.remove('btn-primary');
+    el.btnMicTest.classList.add('btn-secondary');
+  }
+}
+
+document.querySelectorAll('[data-close-modal]').forEach((btn) => {
+  btn.addEventListener('click', () => closeModal(btn.dataset.closeModal));
+});
+
+// Eventos dos Formulários e Botões
+el.btnSaveBookmark.addEventListener('click', () => {
+  try {
+    const normalized = normalizeServerOrigin(el.inputServerUrl.value);
+    el.inputServerUrl.value = normalized;
+    if (!prefs.bookmarks.includes(normalized)) {
+      prefs.bookmarks.unshift(normalized);
+      prefs.bookmarks = prefs.bookmarks.slice(0, 8);
+      savePrefs(prefs);
+      renderBookmarks();
+      showToast('Servidor salvo nos favoritos!');
+    } else {
+      showToast('Este servidor já está nos favoritos.');
+    }
+  } catch {
+    showToast('Informe um endereço válido para salvar.', true);
+  }
+});
+
+el.formConnect.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const nick = el.inputNickname.value.trim();
+  if (!nick) return;
+
+  let nextOrigin;
+  try {
+    nextOrigin = normalizeServerOrigin(el.inputServerUrl.value);
+  } catch {
+    showToast('Endereço de servidor inválido.', true);
+    return;
+  }
+
+  const serverChanged = state.connected && state.serverOrigin && state.serverOrigin !== nextOrigin;
+  prefs.nickname = nick.slice(0, 24);
+  prefs.serverUrl = nextOrigin;
+  savePrefs(prefs);
+  el.selfNickname.textContent = prefs.nickname;
+  closeModal('modal-connect');
+
+  await audio.ensureContext();
+  if (el.checkEnableMic.checked) {
+    await setupMicrophone(true);
+  } else {
+    el.audioBannerText.textContent = 'Você entrou em modo ouvinte (microfone desativado).';
+    el.audioBanner.classList.remove('hidden');
+    updateVoiceModeLabel();
+  }
+
+  if (serverChanged && state.ws) {
+    state.intentionalDisconnect = false;
+    state.currentChannelId = null;
+    state.ws.close();
+  } else if (state.connected) {
+    sendWs({ type: 'hello', nickname: prefs.nickname });
+  } else {
+    connectWebSocket();
+  }
+});
+
+el.btnAdmin.addEventListener('click', () => {
+  if (!state.connected) {
+    showToast('Conecte-se primeiro ao servidor.', true);
+    return;
+  }
+  if (state.role === 'admin') {
+    sendWs({ type: 'admin-action', action: 'list-bans' });
+    openModal('modal-bans');
+    return;
+  }
+  el.inputAdminToken.value = '';
+  el.adminError.classList.add('hidden');
+  openModal('modal-admin');
+  el.inputAdminToken.focus();
+});
+
+el.sliderMasterVol.addEventListener('input', () => {
+  prefs.masterVolume = Number(el.sliderMasterVol.value);
+  audio.setMasterVolume(prefs.masterVolume / 100);
+  el.masterVolLabel.textContent = `${prefs.masterVolume}%`;
+  savePrefs(prefs);
+});
+
+el.formAdmin.addEventListener('submit', (e) => {
+  e.preventDefault();
+  const token = el.inputAdminToken.value.trim();
+  if (!token) return;
+  el.adminError.classList.add('hidden');
+  state.sessionAdminToken = token;
+  sendWs({ type: 'auth-admin', token });
+});
+
+el.btnChangeNick.addEventListener('click', () => {
+  el.inputNickname.value = prefs.nickname || '';
+  openModal('modal-connect');
+  el.inputNickname.select();
+});
+
+el.btnRetryMic.addEventListener('click', async () => {
+  await audio.recoverAudio({ forceRebuild: true });
+  if (!audio.micAvailable) {
+    const ok = await setupMicrophone(true);
+    if (ok) showToast('Microfone ativado!');
+  } else {
+    el.btnRetryMic.textContent = 'Ativar microfone';
+    el.audioBanner.classList.add('hidden');
+    showToast('Áudio reconectado!');
+  }
+});
+
+el.btnResetAudio.addEventListener('click', async () => {
+  if (!state.connected) return;
+  showToast('Reconectando áudio...');
+  await audio.rebuildAudioContext();
+  await rtc.renegotiateAll();
+  showToast('Áudio reconectado!');
+});
+
+el.btnMute.addEventListener('click', toggleMute);
+el.btnDeafen.addEventListener('click', toggleDeafen);
+
+el.btnSettings.addEventListener('click', async () => {
+  await audio.ensureContext();
+  await populateAudioDevices();
+  openModal('modal-settings');
+});
+
+el.btnDisconnect.addEventListener('click', () => {
+  state.intentionalDisconnect = true;
+  audio.playCue('leave');
+  rtc.closeAll();
+  if (state.ws) state.ws.close();
+});
+
+el.btnNewChannel.addEventListener('click', () => {
+  if (!state.connected) {
+    showToast('Conecte-se primeiro para criar uma sala.', true);
+    return;
+  }
+  el.inputChannelName.value = '';
+  el.inputChannelDesc.value = '';
+  el.inputChannelPass.value = '';
+  openModal('modal-new-channel');
+  el.inputChannelName.focus();
+});
+
+el.formNewChannel.addEventListener('submit', (e) => {
+  e.preventDefault();
+  const name = el.inputChannelName.value.trim();
+  if (!name) return;
+
+  sendWs({
+    type: 'create-channel',
+    name,
+    description: el.inputChannelDesc.value.trim(),
+    password: el.inputChannelPass.value,
+    autoJoin: true
+  });
+  closeModal('modal-new-channel');
+});
+
+el.formPassword.addEventListener('submit', (e) => {
+  e.preventDefault();
+  if (!state.pendingPasswordChannel) return;
+  el.passwordError.classList.add('hidden');
+  sendWs({
+    type: 'join-channel',
+    channelId: state.pendingPasswordChannel.id,
+    password: el.inputJoinPassword.value
+  });
+});
+
+el.chatForm.addEventListener('submit', (e) => {
+  e.preventDefault();
+  const text = el.chatInput.value.trim();
+  if (!text || !state.connected) return;
+  sendWs({ type: 'chat', text });
+  el.chatInput.value = '';
+});
+
+el.btnCopyLink.addEventListener('click', async () => {
+  const shareUrl = getChannelShareUrl(state.currentChannelId);
+  const ch = findChannelById(state.currentChannelId);
+  try {
+    await navigator.clipboard.writeText(shareUrl);
+    showToast(`Link de #${ch ? ch.name : 'Open Speak'} copiado!`);
+  } catch {
+    showToast(shareUrl);
+  }
+});
+
+// Configurações de Áudio
+document.querySelectorAll('[data-tx-mode]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    prefs.mode = btn.dataset.txMode;
+    savePrefs(prefs);
+    applyPrefsToAudioAndUi();
+  });
+});
+
+document.querySelectorAll('[data-noise-profile]').forEach((btn) => {
+  btn.addEventListener('click', async () => {
+    prefs.noiseProfile = btn.dataset.noiseProfile;
+    savePrefs(prefs);
+    applyPrefsToAudioAndUi();
+    if (audio.micAvailable) {
+      await setupMicrophone(false);
+    }
+    const labels = { off: 'Desligado', standard: 'Padrão', 'ai-gamer': 'IA Gamer (RNNoise)' };
+    showToast(`Filtro de ruído: ${labels[prefs.noiseProfile] || prefs.noiseProfile}`);
+  });
+});
+
+el.checkKeyboardGuard.addEventListener('change', () => {
+  prefs.keyboardGuard = el.checkKeyboardGuard.checked;
+  audio.setKeyboardGuard(prefs.keyboardGuard);
+  savePrefs(prefs);
+});
+
+el.sliderAiStrictness.addEventListener('input', () => {
+  prefs.aiSensitivity = Number(el.sliderAiStrictness.value);
+  audio.setAiSensitivity(prefs.aiSensitivity / 100);
+  el.aiStrictnessLabel.textContent = `${prefs.aiSensitivity}%`;
+  savePrefs(prefs);
+});
+
+el.sliderVad.addEventListener('input', () => {
+  prefs.vadThreshold = Number(el.sliderVad.value);
+  audio.setVadThreshold(prefs.vadThreshold);
+  el.vadValueLabel.textContent = `${prefs.vadThreshold}%`;
+  el.settingsVadMarker.style.left = `${prefs.vadThreshold}%`;
+  updateVoiceModeLabel();
+  savePrefs(prefs);
+});
+
+el.btnBindPtt.addEventListener('click', () => {
+  state.bindingPtt = true;
+  el.btnBindPtt.textContent = 'Pressione uma tecla...';
+});
+
+el.selectInputDevice.addEventListener('change', async () => {
+  prefs.inputDeviceId = el.selectInputDevice.value;
+  audio.inputDeviceId = prefs.inputDeviceId;
+  savePrefs(prefs);
+  if (audio.micAvailable) {
+    await setupMicrophone(true);
+    showToast('Microfone atualizado.');
+  }
+});
+
+el.selectOutputDevice.addEventListener('change', async () => {
+  prefs.outputDeviceId = el.selectOutputDevice.value;
+  savePrefs(prefs);
+  await audio.applyOutputDevice(prefs.outputDeviceId);
+  showToast('Dispositivo de saída atualizado.');
+});
+
+for (const [checkbox, prop] of [
+  [el.checkEcho, 'echoCancellation'],
+  [el.checkAgc, 'autoGainControl']
+]) {
+  checkbox.addEventListener('change', async () => {
+    prefs[prop] = checkbox.checked;
+    audio[prop] = checkbox.checked;
+    savePrefs(prefs);
+    if (audio.micAvailable) {
+      await setupMicrophone(false);
+    }
+  });
+}
+
+el.checkCues.addEventListener('change', () => {
+  prefs.cuesEnabled = el.checkCues.checked;
+  audio.cuesEnabled = prefs.cuesEnabled;
+  savePrefs(prefs);
+});
+
+el.btnMicTest.addEventListener('click', async () => {
+  if (!audio.micAvailable) {
+    const ok = await setupMicrophone(true);
+    if (!ok) return;
+  }
+  const next = !audio.micTesting;
+  audio.setMicTesting(next);
+  el.btnMicTest.textContent = next ? 'Parar Teste' : 'Testar Mic';
+  el.btnMicTest.classList.toggle('btn-primary', next);
+  el.btnMicTest.classList.toggle('btn-secondary', !next);
+});
+
+el.btnRefreshDevices.addEventListener('click', async () => {
+  await populateAudioDevices();
+  showToast('Lista de dispositivos atualizada.');
+});
+
+// Atalhos de Teclado e Push-to-Talk
+function isTypingElement(target) {
+  if (!target) return false;
+  const tag = target.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+}
+
+window.addEventListener('keydown', (e) => {
+  if (state.bindingPtt) {
+    e.preventDefault();
+    if (e.code === 'Escape') {
+      state.bindingPtt = false;
+      el.btnBindPtt.textContent = prefs.pttLabel;
+      return;
+    }
+    prefs.pttCode = e.code;
+    prefs.pttLabel = formatKeyCode(e.code, e.key);
+    savePrefs(prefs);
+    state.bindingPtt = false;
+    el.btnBindPtt.textContent = prefs.pttLabel;
+    updateVoiceModeLabel();
+    syncTauriGlobalPtt();
+    showToast(`Push-to-Talk definido para [${prefs.pttLabel}]`);
+    return;
+  }
+
+  if (e.code === 'Escape') {
+    closeContextMenu();
+    ['modal-new-channel', 'modal-password', 'modal-settings', 'modal-admin', 'modal-bans'].forEach(closeModal);
+    return;
+  }
+
+  if (isTypingElement(e.target)) return;
+
+  if (prefs.mode === 'ptt' && e.code === prefs.pttCode) {
+    if (!e.repeat) audio.setPttPressed(true);
+    return;
+  }
+
+  if (!e.repeat && !e.ctrlKey && !e.altKey && !e.metaKey) {
+    if (e.code === 'KeyM') toggleMute();
+    else if (e.code === 'KeyD') toggleDeafen();
+  }
+});
+
+window.addEventListener('keyup', (e) => {
+  if (prefs.mode === 'ptt' && e.code === prefs.pttCode) {
+    audio.setPttPressed(false);
+  }
+});
+
+window.addEventListener('blur', () => {
+  if (audio.pttPressed) audio.setPttPressed(false);
+});
+
+// Integração opcional com Open Speak Desktop (Tauri) para Push-to-Talk global em jogos em tela cheia
+function syncTauriGlobalPtt() {
+  const tauriCore = window.__TAURI__?.core;
+  if (!tauriCore?.invoke) return;
+  tauriCore
+    .invoke('set_global_ptt_key', {
+      enabled: prefs.mode === 'ptt',
+      keyCode: prefs.pttCode
+    })
+    .catch(() => {});
+}
+
+function initTauriBridge() {
+  const tauriEvent = window.__TAURI__?.event;
+  if (!tauriEvent?.listen) return;
+  if (el.pttHintText) {
+    el.pttHintText.textContent =
+      'Push-to-Talk Global ativo no Open Speak Desktop — funciona mesmo dentro de jogos em tela cheia!';
+  }
+  tauriEvent.listen('global-ptt', (event) => {
+    if (prefs.mode === 'ptt') {
+      audio.setPttPressed(Boolean(event.payload?.pressed));
+    }
+  });
+  tauriEvent.listen('tray-toggle-mute', () => {
+    if (state.connected) toggleMute();
+  });
+  tauriEvent.listen('tray-toggle-deafen', () => {
+    if (state.connected) toggleDeafen();
+  });
+  syncTauriGlobalPtt();
+}
+
+// Inicialização
+applyPrefsToAudioAndUi();
+syncVoiceButtons();
+syncAdminButton();
+initTauriBridge();
