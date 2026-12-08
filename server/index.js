@@ -86,7 +86,7 @@ export function loadConfig(configPath = DEFAULT_CONFIG_PATH) {
     fileConfig = JSON.parse(fs.readFileSync(configPath, 'utf-8'));
   }
 
-  const configuredToken = process.env.ADMIN_TOKEN || fileConfig.adminToken || '';
+  const configuredToken = (process.env.ADMIN_TOKEN || fileConfig.adminToken || '').trim();
   const iceServers = Array.isArray(fileConfig.iceServers)
     ? [...fileConfig.iceServers]
     : [{ urls: 'stun:stun.l.google.com:19302' }];
@@ -111,8 +111,9 @@ export function loadConfig(configPath = DEFAULT_CONFIG_PATH) {
     host: process.env.HOST || fileConfig.host || '0.0.0.0',
     port: process.env.PORT !== undefined ? Number(process.env.PORT) : (fileConfig.port ?? 3000),
     adminToken: configuredToken || `os-${crypto.randomBytes(4).toString('hex')}`,
-    inviteCode: process.env.INVITE_CODE || fileConfig.inviteCode || '',
-    sessionSecret: process.env.SESSION_SECRET || fileConfig.sessionSecret || '',
+    inviteCode: (process.env.INVITE_CODE || fileConfig.inviteCode || '').trim(),
+    databaseUrl: (process.env.DATABASE_URL || fileConfig.databaseUrl || '').trim(),
+    sessionSecret: (process.env.SESSION_SECRET || fileConfig.sessionSecret || '').trim(),
     usersFilePath: usersFilePath ? path.resolve(ROOT_DIR, usersFilePath) : null,
     bootstrapAdmin:
       process.env.ADMIN_USERNAME && process.env.ADMIN_PASSWORD
@@ -135,6 +136,7 @@ export function createOpenSpeakServer(overrides = {}) {
   const config = { ...loadConfig(), ...overrides };
   const roomManager = new RoomManager(config);
   const userStore = new UserStore({
+    databaseUrl: config.databaseUrl,
     filePath: config.usersFilePath,
     sessionSecret: config.sessionSecret,
     adminToken: config.adminToken,
@@ -164,6 +166,7 @@ export function createOpenSpeakServer(overrides = {}) {
         serverName: config.serverName,
         authRequired: true,
         requireInviteCode: Boolean(config.inviteCode),
+        storageType: userStore.storageType,
         users: state.totalUsers,
         channels: state.channels.length
       });
@@ -173,7 +176,7 @@ export function createOpenSpeakServer(overrides = {}) {
     if (reqUrl.pathname === '/api/auth/register' && req.method === 'POST') {
       try {
         const body = await readJsonBody(req);
-        const result = userStore.register({
+        const result = await userStore.register({
           username: body.username,
           password: body.password,
           adminToken: body.adminToken,
@@ -304,7 +307,7 @@ export function createOpenSpeakServer(overrides = {}) {
     ws.isAlive = true;
     ws.missedHeartbeats = 0;
 
-    const existingBan = roomManager.getBan(clientIp);
+    const existingBan = userStore.getBan(clientIp);
     if (existingBan) {
       sendJson(ws, {
         type: 'banned',
@@ -320,7 +323,7 @@ export function createOpenSpeakServer(overrides = {}) {
       ws.missedHeartbeats = 0;
     });
 
-    ws.on('message', (raw) => {
+    ws.on('message', async (raw) => {
       ws.isAlive = true;
       ws.missedHeartbeats = 0;
       let msg;
@@ -367,6 +370,8 @@ export function createOpenSpeakServer(overrides = {}) {
             userId,
             username: account.username,
             role: account.role,
+            createdAt: account.createdAt,
+            storageType: userStore.storageType,
             serverName: config.serverName,
             iceServers: config.iceServers,
             currentChannelId: joined.channelId,
@@ -523,11 +528,31 @@ export function createOpenSpeakServer(overrides = {}) {
           }
           const currentUser = roomManager.getUser(userId);
           if (currentUser?.username) {
-            userStore.setRole(currentUser.username, 'admin');
+            await userStore.setRole(currentUser.username, 'admin');
           }
           const promoted = roomManager.setUserRole(userId, 'admin');
           sendJson(ws, { type: 'admin-auth', ok: true, role: promoted?.role || 'admin' });
           broadcastState();
+          break;
+        }
+
+        case 'change-password': {
+          const currentUser = roomManager.getUser(userId);
+          if (!currentUser?.username) return;
+          const loginCheck = userStore.login({
+            username: currentUser.username,
+            password: msg.currentPassword
+          });
+          if (!loginCheck.ok) {
+            sendJson(ws, { type: 'error', code: 'WRONG_CURRENT_PASSWORD', message: 'Senha atual incorreta.' });
+            return;
+          }
+          const res = await userStore.resetPassword(currentUser.username, msg.newPassword);
+          if (!res.ok) {
+            sendJson(ws, { type: 'error', code: res.code, message: res.error });
+            return;
+          }
+          sendJson(ws, { type: 'password-changed', ok: true });
           break;
         }
 
@@ -725,7 +750,7 @@ export function createOpenSpeakServer(overrides = {}) {
               return;
             }
 
-            const storeRes = userStore.setRole(targetUsername, nextRole);
+            const storeRes = await userStore.setRole(targetUsername, nextRole);
             if (!storeRes.ok) {
               sendJson(ws, { type: 'error', code: storeRes.code, message: storeRes.error });
               return;
@@ -746,12 +771,55 @@ export function createOpenSpeakServer(overrides = {}) {
             }
 
             broadcastState();
-            sendJson(ws, { type: 'accounts-list', accounts: userStore.listAccounts() });
+            sendJson(ws, {
+              type: 'accounts-list',
+              storageType: userStore.storageType,
+              accounts: userStore.listAccounts()
+            });
             break;
           }
 
           if (action === 'list-accounts') {
-            sendJson(ws, { type: 'accounts-list', accounts: userStore.listAccounts() });
+            sendJson(ws, {
+              type: 'accounts-list',
+              storageType: userStore.storageType,
+              accounts: userStore.listAccounts()
+            });
+            break;
+          }
+
+          if (action === 'create-account') {
+            const res = await userStore.adminCreateAccount({
+              username: msg.username,
+              password: msg.password,
+              role: msg.role || 'user'
+            });
+            if (!res.ok) {
+              sendJson(ws, { type: 'error', code: res.code, message: res.error });
+              return;
+            }
+            sendJson(ws, {
+              type: 'accounts-list',
+              storageType: userStore.storageType,
+              accounts: userStore.listAccounts(),
+              notice: `Conta ${res.account.username} criada no banco de dados!`
+            });
+            break;
+          }
+
+          if (action === 'reset-password') {
+            const targetUsername = typeof msg.username === 'string' ? msg.username.trim() : '';
+            const res = await userStore.resetPassword(targetUsername, msg.newPassword);
+            if (!res.ok) {
+              sendJson(ws, { type: 'error', code: res.code, message: res.error });
+              return;
+            }
+            sendJson(ws, {
+              type: 'accounts-list',
+              storageType: userStore.storageType,
+              accounts: userStore.listAccounts(),
+              notice: `Senha de ${res.account.username} redefinida!`
+            });
             break;
           }
 
@@ -761,7 +829,7 @@ export function createOpenSpeakServer(overrides = {}) {
               sendJson(ws, { type: 'error', code: 'INVALID_TARGET', message: 'Conta inválida para remoção.' });
               return;
             }
-            const del = userStore.deleteAccount(targetUsername);
+            const del = await userStore.deleteAccount(targetUsername);
             if (!del.ok) {
               sendJson(ws, { type: 'error', code: del.code, message: del.error });
               return;
@@ -778,7 +846,11 @@ export function createOpenSpeakServer(overrides = {}) {
                 sock.close(4001, 'Account deleted');
               }
             }
-            sendJson(ws, { type: 'accounts-list', accounts: userStore.listAccounts() });
+            sendJson(ws, {
+              type: 'accounts-list',
+              storageType: userStore.storageType,
+              accounts: userStore.listAccounts()
+            });
             break;
           }
 
@@ -799,7 +871,7 @@ export function createOpenSpeakServer(overrides = {}) {
                 ? msg.reason.trim().slice(0, 120)
                 : 'Banido por um administrador.';
 
-            roomManager.banIp(targetIp, {
+            await userStore.addBan(targetIp, {
               nickname: targetUser.nickname,
               reason,
               by: actor.nickname
@@ -812,19 +884,19 @@ export function createOpenSpeakServer(overrides = {}) {
                 sock.close(4003, 'Banned by admin');
               }
             }
-            sendJson(ws, { type: 'bans-list', bans: roomManager.listBans() });
+            sendJson(ws, { type: 'bans-list', bans: userStore.listBans() });
             break;
           }
 
           if (action === 'list-bans') {
-            sendJson(ws, { type: 'bans-list', bans: roomManager.listBans() });
+            sendJson(ws, { type: 'bans-list', bans: userStore.listBans() });
             break;
           }
 
           if (action === 'unban') {
             const ip = typeof msg.ip === 'string' ? msg.ip.trim() : '';
-            roomManager.unbanIp(ip);
-            sendJson(ws, { type: 'bans-list', bans: roomManager.listBans() });
+            await userStore.removeBan(ip);
+            sendJson(ws, { type: 'bans-list', bans: userStore.listBans() });
             break;
           }
 
@@ -875,6 +947,7 @@ export function createOpenSpeakServer(overrides = {}) {
   heartbeatInterval.unref();
 
   async function start() {
+    await userStore.init();
     await new Promise((resolve, reject) => {
       server.once('error', reject);
       server.listen(config.port, config.host, () => {
@@ -889,6 +962,7 @@ export function createOpenSpeakServer(overrides = {}) {
       protocol,
       host: config.host,
       port: actualPort,
+      storageType: userStore.storageType,
       url: `${protocol}://localhost:${actualPort}`
     };
   }
@@ -900,6 +974,7 @@ export function createOpenSpeakServer(overrides = {}) {
     }
     await new Promise((resolve) => wss.close(resolve));
     await new Promise((resolve) => server.close(resolve));
+    await userStore.close();
   }
 
   return { server, wss, roomManager, userStore, config, start, close };
@@ -912,8 +987,9 @@ if (isMainModule) {
   const app = createOpenSpeakServer();
   app
     .start()
-    .then(({ url, host, port }) => {
+    .then(({ url, host, port, storageType }) => {
       console.log(`🎙️  Open Speak rodando em ${url} (bind ${host}:${port})`);
+      console.log(`💾 Banco de contas: ${storageType === 'postgresql' ? 'PostgreSQL (DATABASE_URL)' : 'Arquivo local (data/users.json)'}`);
       console.log(`🛡️  Token de Administrador: ${app.config.adminToken}`);
       if (app.config.inviteCode) {
         console.log(`🔒 Código de Convite ativo para cadastro`);

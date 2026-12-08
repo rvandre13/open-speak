@@ -1,6 +1,7 @@
 node_modules/
 src-tauri/target/
 data/
+.tauri-keys/
 *.log
 .env
 certs/

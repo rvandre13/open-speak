@@ -164,7 +164,10 @@ export class AudioEngine {
     }
 
     if (this.ctx.state === 'suspended') {
-      await this.ctx.resume();
+      await Promise.race([
+        this.ctx.resume().catch(() => {}),
+        new Promise((r) => setTimeout(r, 250))
+      ]);
     }
   }
 

@@ -172,6 +172,123 @@ html, body {
   font-size: 12px;
 }
 
+.account-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 3px 10px 3px 4px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.account-pill:hover {
+  background: var(--bg-hover);
+  border-color: var(--accent);
+}
+
+.avatar-circle {
+  border-radius: 50%;
+  background: linear-gradient(135deg, #2563eb, #38bdf8);
+  color: #ffffff;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  text-transform: uppercase;
+}
+
+.avatar-circle.sm {
+  width: 22px;
+  height: 22px;
+  font-size: 11px;
+}
+
+.avatar-circle.lg {
+  width: 52px;
+  height: 52px;
+  font-size: 22px;
+  box-shadow: 0 6px 18px rgba(37, 99, 235, 0.4);
+}
+
+.profile-hero {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.profile-hero-info {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.profile-hero-info strong {
+  font-size: 17px;
+}
+
+.profile-details {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.admin-create-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr auto auto;
+  gap: 6px;
+  align-items: center;
+}
+
+.admin-reset-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+
+.account-row-wrap {
+  display: flex;
+  flex-direction: column;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: var(--bg-root);
+  border: 1px solid var(--border);
+}
+
+.account-row-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.db-badge-pg {
+  color: #86efac !important;
+  border-color: rgba(34, 197, 94, 0.4) !important;
+  background: rgba(34, 197, 94, 0.14) !important;
+}
+
+.db-badge-local {
+  color: #fcd34d !important;
+  border-color: rgba(245, 158, 11, 0.4) !important;
+  background: rgba(245, 158, 11, 0.12) !important;
+}
+
+@media (max-width: 600px) {
+  .admin-create-grid {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
 .brand-logo {
   width: 30px;
   height: 30px;

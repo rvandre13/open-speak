@@ -303,4 +303,35 @@ test('Open Speak: hierarquia estrita Admin > Moderador > Usuário e banimento po
   dono.send({ type: 'admin-action', action: 'unban', ip: '198.51.100.77' });
   const emptyBans = await dono.waitFor((m) => m.type === 'bans-list' && m.bans.length === 0);
   assert.equal(emptyBans.bans.length, 0);
+
+  // 6. Admin cria conta direto no banco e redefine senha
+  dono.send({
+    type: 'admin-action',
+    action: 'create-account',
+    username: 'AmigoBanco',
+    password: 'initpass',
+    role: 'mod'
+  });
+  const afterCreate = await dono.waitFor(
+    (m) => m.type === 'accounts-list' && m.accounts.some((a) => a.username === 'AmigoBanco')
+  );
+  assert.equal(afterCreate.accounts.find((a) => a.username === 'AmigoBanco')?.role, 'mod');
+
+  const firstLogin = await loginUser(url, { username: 'AmigoBanco', password: 'initpass' });
+  assert.equal(firstLogin.status, 200);
+  assert.equal(firstLogin.user.role, 'mod');
+
+  dono.send({
+    type: 'admin-action',
+    action: 'reset-password',
+    username: 'AmigoBanco',
+    newPassword: 'newpass99'
+  });
+  await dono.waitFor((m) => m.type === 'accounts-list' && /redefinida/i.test(m.notice || ''));
+
+  const oldLoginFail = await loginUser(url, { username: 'AmigoBanco', password: 'initpass' });
+  assert.equal(oldLoginFail.status, 401);
+
+  const newLoginOk = await loginUser(url, { username: 'AmigoBanco', password: 'newpass99' });
+  assert.equal(newLoginOk.status, 200);
 });

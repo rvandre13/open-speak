@@ -7,10 +7,18 @@ use tauri::{
     AppHandle, Emitter, Manager, WindowEvent,
 };
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+use tauri_plugin_updater::UpdaterExt;
 
 #[derive(Clone, Serialize)]
 struct PttPayload {
     pressed: bool,
+}
+
+#[derive(Clone, Serialize)]
+struct UpdateStatusPayload {
+    status: String,
+    version: String,
+    message: String,
 }
 
 fn map_js_code_to_shortcut(code: &str) -> String {
@@ -46,6 +54,82 @@ fn set_global_ptt_key(app: AppHandle, enabled: bool, key_code: String) -> Result
     Ok(())
 }
 
+async fn run_auto_update(app: AppHandle, silent_when_latest: bool) -> Result<String, String> {
+    let updater = app
+        .updater()
+        .map_err(|e| format!("Updater indisponível: {}", e))?;
+
+    match updater.check().await {
+        Ok(Some(update)) => {
+            let new_ver = update.version.clone();
+            let _ = app.emit(
+                "update-status",
+                UpdateStatusPayload {
+                    status: "downloading".to_string(),
+                    version: new_ver.clone(),
+                    message: format!("Baixando atualização v{} do Open Speak...", new_ver),
+                },
+            );
+
+            if let Err(err) = update.download_and_install(|_, _| {}, || {}).await {
+                let err_msg = format!("Erro ao instalar atualização: {}", err);
+                let _ = app.emit(
+                    "update-status",
+                    UpdateStatusPayload {
+                        status: "error".to_string(),
+                        version: new_ver,
+                        message: err_msg.clone(),
+                    },
+                );
+                return Err(err_msg);
+            }
+
+            let _ = app.emit(
+                "update-status",
+                UpdateStatusPayload {
+                    status: "restarting".to_string(),
+                    version: new_ver,
+                    message: "Atualização instalada! Reiniciando Open Speak...".to_string(),
+                },
+            );
+
+            app.restart();
+        }
+        Ok(None) => {
+            if !silent_when_latest {
+                let _ = app.emit(
+                    "update-status",
+                    UpdateStatusPayload {
+                        status: "up-to-date".to_string(),
+                        version: String::new(),
+                        message: "Open Speak já está na versão mais recente.".to_string(),
+                    },
+                );
+            }
+            Ok("up-to-date".to_string())
+        }
+        Err(err) => {
+            let err_msg = format!("Falha ao verificar atualizações: {}", err);
+            if !silent_when_latest {
+                let _ = app.emit(
+                    "update-status",
+                    UpdateStatusPayload {
+                        status: "error".to_string(),
+                        version: String::new(),
+                        message: err_msg.clone(),
+                    },
+                );
+            }
+            Err(err_msg)
+        }
+    }
+}
+
+#[tauri::command]
+async fn check_for_updates(app: AppHandle) -> Result<String, String> {
+    run_auto_update(app, false).await
+}
+
 fn show_main_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.unminimize();
@@ -60,16 +144,22 @@ fn main() {
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_main_window(app);
         }))
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
-        .invoke_handler(tauri::generate_handler![set_global_ptt_key])
+        .invoke_handler(tauri::generate_handler![set_global_ptt_key, check_for_updates])
         .setup(|app| {
             let show_item = MenuItem::with_id(app, "show", "Abrir Open Speak", true, None::<&str>)?;
             let mute_item = MenuItem::with_id(app, "mute", "Mutar / Desmutar Microfone", true, None::<&str>)?;
             let deafen_item = MenuItem::with_id(app, "deafen", "Silenciar / Ativar Áudio", true, None::<&str>)?;
+            let update_item = MenuItem::with_id(app, "check-update", "Verificar Atualizações", true, None::<&str>)?;
             let sep = PredefinedMenuItem::separator(app)?;
             let quit_item = MenuItem::with_id(app, "quit", "Sair do Open Speak", true, None::<&str>)?;
 
-            let menu = Menu::with_items(app, &[&show_item, &mute_item, &deafen_item, &sep, &quit_item])?;
+            let menu = Menu::with_items(
+                app,
+                &[&show_item, &mute_item, &deafen_item, &update_item, &sep, &quit_item],
+            )?;
 
             let mut tray_builder = TrayIconBuilder::with_id("main-tray")
                 .menu(&menu)
@@ -82,6 +172,12 @@ fn main() {
                     }
                     "deafen" => {
                         let _ = app_handle.emit("tray-toggle-deafen", ());
+                    }
+                    "check-update" => {
+                        let handle = app_handle.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let _ = run_auto_update(handle, false).await;
+                        });
                     }
                     "quit" => {
                         app_handle.exit(0);
@@ -104,6 +200,14 @@ fn main() {
             }
 
             tray_builder.build(app)?;
+
+            // Verificação automática de atualização ao iniciar o aplicativo
+            let startup_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                std::thread::sleep(std::time::Duration::from_secs(3));
+                let _ = run_auto_update(startup_handle, true).await;
+            });
+
             Ok(())
         })
         .on_window_event(|window, event| {

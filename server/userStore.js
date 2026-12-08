@@ -1,6 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import pg from 'pg';
+
+const { Pool } = pg;
 
 export const VALID_ROLES = new Set(['user', 'mod', 'admin']);
 
@@ -39,36 +42,137 @@ function normalizeUsername(raw) {
   return raw.replace(/[\u0000-\u001F\u007F]/g, '').trim();
 }
 
+function validateUsernameAndPassword(username, password) {
+  const cleanName = normalizeUsername(username);
+  if (cleanName.length < 3 || cleanName.length > 24) {
+    return { ok: false, code: 'INVALID_USERNAME', error: 'O usuário deve ter entre 3 e 24 caracteres.' };
+  }
+  if (!/^[a-zA-Z0-9À-ÿ._ -]+$/.test(cleanName)) {
+    return { ok: false, code: 'INVALID_USERNAME', error: 'Use apenas letras, números, espaço, ".", "_" ou "-".' };
+  }
+  if (typeof password !== 'string' || password.length < 4 || password.length > 64) {
+    return { ok: false, code: 'INVALID_PASSWORD', error: 'A senha deve ter pelo menos 4 caracteres.' };
+  }
+  return { ok: true, cleanName, key: cleanName.toLowerCase() };
+}
+
 export class UserStore {
-  constructor({ filePath = null, sessionSecret = '', adminToken = '', inviteCode = '', bootstrapAdmin = null } = {}) {
+  constructor({
+    databaseUrl = '',
+    filePath = null,
+    sessionSecret = '',
+    adminToken = '',
+    inviteCode = '',
+    bootstrapAdmin = null
+  } = {}) {
+    this.databaseUrl = typeof databaseUrl === 'string' ? databaseUrl.trim() : '';
     this.filePath = filePath;
-    this.adminToken = adminToken || '';
-    this.inviteCode = inviteCode || '';
+    this.adminToken = typeof adminToken === 'string' ? adminToken.trim() : '';
+    this.inviteCode = typeof inviteCode === 'string' ? inviteCode.trim() : '';
+    this.bootstrapAdmin = bootstrapAdmin;
     this.sessionSecret =
       sessionSecret ||
       crypto
         .createHash('sha256')
-        .update(`openspeak-session:${adminToken || crypto.randomBytes(16).toString('hex')}`)
+        .update(`openspeak-session:${this.adminToken || crypto.randomBytes(16).toString('hex')}`)
         .digest('hex');
 
+    this.pool = null;
+    this.storageType = this.databaseUrl ? 'postgresql' : this.filePath ? 'json' : 'memory';
     this.accounts = new Map(); // usernameLower -> { username, passwordHash, role, createdAt }
-    this.load();
+    this.bans = new Map(); // ip -> { ip, nickname, reason, by, bannedAt }
+    this.initialized = false;
+  }
 
-    if (bootstrapAdmin?.username && bootstrapAdmin?.password) {
-      const key = normalizeUsername(bootstrapAdmin.username).toLowerCase();
+  async init() {
+    if (this.initialized) return;
+
+    if (this.databaseUrl) {
+      const isLocalPg = /@(localhost|127\.0\.0\.1)(:|\/)/i.test(this.databaseUrl) && !/sslmode=require/i.test(this.databaseUrl);
+      this.pool = new Pool({
+        connectionString: this.databaseUrl,
+        ssl: isLocalPg ? false : { rejectUnauthorized: false },
+        max: 5,
+        idleTimeoutMillis: 30000
+      });
+
+      await this.pool.query(`
+        CREATE TABLE IF NOT EXISTS openspeak_users (
+          username_lower TEXT PRIMARY KEY,
+          username TEXT NOT NULL,
+          password_hash TEXT NOT NULL,
+          role TEXT NOT NULL DEFAULT 'user',
+          created_at BIGINT NOT NULL
+        );
+      `);
+
+      await this.pool.query(`
+        CREATE TABLE IF NOT EXISTS openspeak_bans (
+          ip TEXT PRIMARY KEY,
+          nickname TEXT NOT NULL,
+          reason TEXT NOT NULL,
+          banned_by TEXT NOT NULL,
+          banned_at BIGINT NOT NULL
+        );
+      `);
+
+      const usersRes = await this.pool.query(
+        'SELECT username_lower, username, password_hash, role, created_at FROM openspeak_users'
+      );
+      for (const row of usersRes.rows) {
+        this.accounts.set(row.username_lower, {
+          username: row.username,
+          passwordHash: row.password_hash,
+          role: VALID_ROLES.has(row.role) ? row.role : 'user',
+          createdAt: Number(row.created_at) || Date.now()
+        });
+      }
+
+      const bansRes = await this.pool.query(
+        'SELECT ip, nickname, reason, banned_by, banned_at FROM openspeak_bans'
+      );
+      for (const row of bansRes.rows) {
+        this.bans.set(row.ip, {
+          ip: row.ip,
+          nickname: row.nickname,
+          reason: row.reason,
+          by: row.banned_by,
+          bannedAt: Number(row.banned_at) || Date.now()
+        });
+      }
+
+      this.storageType = 'postgresql';
+    } else {
+      this.loadJson();
+      this.storageType = this.filePath ? 'json' : 'memory';
+    }
+
+    if (this.bootstrapAdmin?.username && this.bootstrapAdmin?.password) {
+      const clean = normalizeUsername(this.bootstrapAdmin.username);
+      const key = clean.toLowerCase();
       if (key && !this.accounts.has(key)) {
-        this.accounts.set(key, {
-          username: normalizeUsername(bootstrapAdmin.username).slice(0, 24),
-          passwordHash: hashPassword(String(bootstrapAdmin.password)),
+        const acc = {
+          username: clean.slice(0, 24),
+          passwordHash: hashPassword(String(this.bootstrapAdmin.password)),
           role: 'admin',
           createdAt: Date.now()
-        });
-        this.save();
+        };
+        this.accounts.set(key, acc);
+        await this.persistAccount(key, acc);
       }
+    }
+
+    this.initialized = true;
+  }
+
+  async close() {
+    if (this.pool) {
+      await this.pool.end().catch(() => {});
+      this.pool = null;
     }
   }
 
-  load() {
+  loadJson() {
     if (!this.filePath || !fs.existsSync(this.filePath)) return;
     try {
       const parsed = JSON.parse(fs.readFileSync(this.filePath, 'utf-8'));
@@ -83,21 +187,77 @@ export class UserStore {
           createdAt: Number(item.createdAt) || Date.now()
         });
       }
+      const bans = Array.isArray(parsed?.bans) ? parsed.bans : [];
+      for (const b of bans) {
+        if (!b?.ip) continue;
+        this.bans.set(String(b.ip), {
+          ip: String(b.ip),
+          nickname: String(b.nickname || 'Desconhecido'),
+          reason: String(b.reason || 'Banido'),
+          by: String(b.by || 'Admin'),
+          bannedAt: Number(b.bannedAt) || Date.now()
+        });
+      }
     } catch (err) {
       console.warn('Aviso ao ler arquivo de contas:', err.message);
     }
   }
 
-  save() {
+  saveJson() {
     if (!this.filePath) return;
     const dir = path.dirname(this.filePath);
     fs.mkdirSync(dir, { recursive: true });
     const payload = {
-      users: Array.from(this.accounts.values())
+      users: Array.from(this.accounts.values()),
+      bans: Array.from(this.bans.values())
     };
     const tmpPath = `${this.filePath}.tmp`;
     fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), 'utf-8');
     fs.renameSync(tmpPath, this.filePath);
+  }
+
+  async persistAccount(key, acc) {
+    if (this.pool) {
+      await this.pool.query(
+        `INSERT INTO openspeak_users (username_lower, username, password_hash, role, created_at)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (username_lower)
+         DO UPDATE SET username = EXCLUDED.username, password_hash = EXCLUDED.password_hash, role = EXCLUDED.role`,
+        [key, acc.username, acc.passwordHash, acc.role, acc.createdAt]
+      );
+    } else {
+      this.saveJson();
+    }
+  }
+
+  async persistDeleteAccount(key) {
+    if (this.pool) {
+      await this.pool.query('DELETE FROM openspeak_users WHERE username_lower = $1', [key]);
+    } else {
+      this.saveJson();
+    }
+  }
+
+  async persistBan(entry) {
+    if (this.pool) {
+      await this.pool.query(
+        `INSERT INTO openspeak_bans (ip, nickname, reason, banned_by, banned_at)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (ip)
+         DO UPDATE SET nickname = EXCLUDED.nickname, reason = EXCLUDED.reason, banned_by = EXCLUDED.banned_by, banned_at = EXCLUDED.banned_at`,
+        [entry.ip, entry.nickname, entry.reason, entry.by, entry.bannedAt]
+      );
+    } else {
+      this.saveJson();
+    }
+  }
+
+  async persistDeleteBan(ip) {
+    if (this.pool) {
+      await this.pool.query('DELETE FROM openspeak_bans WHERE ip = $1', [ip]);
+    } else {
+      this.saveJson();
+    }
   }
 
   signSessionToken(usernameLower) {
@@ -139,20 +299,11 @@ export class UserStore {
     }
   }
 
-  register({ username, password, adminToken = '', inviteCode = '' }) {
-    const cleanName = normalizeUsername(username);
-    if (cleanName.length < 3 || cleanName.length > 24) {
-      return { ok: false, code: 'INVALID_USERNAME', error: 'O usuário deve ter entre 3 e 24 caracteres.' };
-    }
-    if (!/^[a-zA-Z0-9À-ÿ._ -]+$/.test(cleanName)) {
-      return { ok: false, code: 'INVALID_USERNAME', error: 'Use apenas letras, números, espaço, ".", "_" ou "-".' };
-    }
-    if (typeof password !== 'string' || password.length < 4 || password.length > 64) {
-      return { ok: false, code: 'INVALID_PASSWORD', error: 'A senha deve ter pelo menos 4 caracteres.' };
-    }
+  async register({ username, password, adminToken = '', inviteCode = '' }) {
+    const check = validateUsernameAndPassword(username, password);
+    if (!check.ok) return check;
 
-    const key = cleanName.toLowerCase();
-    if (this.accounts.has(key)) {
+    if (this.accounts.has(check.key)) {
       return { ok: false, code: 'USERNAME_TAKEN', error: 'Este nome de usuário já está cadastrado.' };
     }
 
@@ -168,20 +319,43 @@ export class UserStore {
     }
 
     const account = {
-      username: cleanName,
+      username: check.cleanName,
       passwordHash: hashPassword(password),
       role: validAdminToken ? 'admin' : 'user',
       createdAt: Date.now()
     };
 
-    this.accounts.set(key, account);
-    this.save();
+    this.accounts.set(check.key, account);
+    await this.persistAccount(check.key, account);
 
     return {
       ok: true,
-      token: this.signSessionToken(key),
+      token: this.signSessionToken(check.key),
       user: this.serializeAccount(account)
     };
+  }
+
+  async adminCreateAccount({ username, password, role = 'user' }) {
+    const check = validateUsernameAndPassword(username, password);
+    if (!check.ok) return check;
+
+    if (!VALID_ROLES.has(role)) {
+      return { ok: false, code: 'INVALID_ROLE', error: 'Cargo inválido.' };
+    }
+    if (this.accounts.has(check.key)) {
+      return { ok: false, code: 'USERNAME_TAKEN', error: 'Este nome de usuário já está cadastrado.' };
+    }
+
+    const account = {
+      username: check.cleanName,
+      passwordHash: hashPassword(password),
+      role,
+      createdAt: Date.now()
+    };
+
+    this.accounts.set(check.key, account);
+    await this.persistAccount(check.key, account);
+    return { ok: true, account: this.serializeAccount(account) };
   }
 
   login({ username, password }) {
@@ -205,7 +379,7 @@ export class UserStore {
     return acc ? this.serializeAccount(acc) : null;
   }
 
-  setRole(username, nextRole) {
+  async setRole(username, nextRole) {
     if (!VALID_ROLES.has(nextRole)) {
       return { ok: false, code: 'INVALID_ROLE', error: 'Cargo inválido. Use user, mod ou admin.' };
     }
@@ -215,17 +389,31 @@ export class UserStore {
       return { ok: false, code: 'ACCOUNT_NOT_FOUND', error: 'Conta não encontrada.' };
     }
     acc.role = nextRole;
-    this.save();
+    await this.persistAccount(key, acc);
     return { ok: true, account: this.serializeAccount(acc) };
   }
 
-  deleteAccount(username) {
+  async resetPassword(username, newPassword) {
+    if (typeof newPassword !== 'string' || newPassword.length < 4 || newPassword.length > 64) {
+      return { ok: false, code: 'INVALID_PASSWORD', error: 'A nova senha deve ter pelo menos 4 caracteres.' };
+    }
+    const key = String(username || '').toLowerCase();
+    const acc = this.accounts.get(key);
+    if (!acc) {
+      return { ok: false, code: 'ACCOUNT_NOT_FOUND', error: 'Conta não encontrada.' };
+    }
+    acc.passwordHash = hashPassword(newPassword);
+    await this.persistAccount(key, acc);
+    return { ok: true, account: this.serializeAccount(acc) };
+  }
+
+  async deleteAccount(username) {
     const key = String(username || '').toLowerCase();
     if (!this.accounts.has(key)) {
       return { ok: false, code: 'ACCOUNT_NOT_FOUND', error: 'Conta não encontrada.' };
     }
     this.accounts.delete(key);
-    this.save();
+    await this.persistDeleteAccount(key);
     return { ok: true };
   }
 
@@ -237,6 +425,36 @@ export class UserStore {
         if (order[a.role] !== order[b.role]) return order[a.role] - order[b.role];
         return a.username.localeCompare(b.username, 'pt-BR');
       });
+  }
+
+  async addBan(ip, { nickname = 'Desconhecido', reason = 'Banido por um administrador.', by = 'Admin' } = {}) {
+    if (!ip || ip === 'unknown') return null;
+    const entry = {
+      ip: String(ip).trim(),
+      nickname: normalizeUsername(nickname).slice(0, 24) || 'Desconhecido',
+      reason: normalizeUsername(reason).slice(0, 120) || 'Banido por um administrador.',
+      by: normalizeUsername(by).slice(0, 24) || 'Admin',
+      bannedAt: Date.now()
+    };
+    this.bans.set(entry.ip, entry);
+    await this.persistBan(entry);
+    return entry;
+  }
+
+  async removeBan(ip) {
+    const existed = this.bans.delete(ip);
+    if (existed) {
+      await this.persistDeleteBan(ip);
+    }
+    return existed;
+  }
+
+  getBan(ip) {
+    return this.bans.get(ip) || null;
+  }
+
+  listBans() {
+    return Array.from(this.bans.values()).sort((a, b) => b.bannedAt - a.bannedAt);
   }
 
   serializeAccount(account) {
