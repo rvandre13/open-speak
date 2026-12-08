@@ -422,6 +422,17 @@ test('Open Speak: categorias em árvore, permissões granulares de moderador e m
   assert.equal(csRoom.permanent, true);
   assert.equal(csRoom.parentId, csCat.id);
 
+  // Admin reordena/move sala via reorder-channels (drag & drop)
+  admin.send({
+    type: 'admin-action',
+    action: 'reorder-channels',
+    updates: [{ id: csRoom.id, parentId: csCat.id, order: 10 }]
+  });
+  const reorderedState = await admin.waitFor(
+    (m) => m.type === 'state' && m.state.channels.some((c) => c.id === csRoom.id && c.order === 10)
+  );
+  assert.equal(reorderedState.state.channels.find((c) => c.id === csRoom.id)?.order, 10);
+
   // Admin move Player1 para "Sala CS - 1"
   admin.send({
     type: 'admin-action',
@@ -507,25 +518,35 @@ test('Open Speak v2.0: servidores individuais estilo Discord, convites, isolamen
     await app.close();
   });
 
-  // Dois usuários comuns (nenhum é Admin do servidor principal)
+  // Dois usuários comuns + 1 Admin Dono do App
+  const appOwnerReg = await registerUser(url, { username: 'DonoApp', password: '1234', adminToken: 'root-admin-v2' });
   const joaoReg = await registerUser(url, { username: 'JoaoCriador', password: '1234' });
   const mariaReg = await registerUser(url, { username: 'MariaAmiga', password: '1234' });
+  assert.equal(appOwnerReg.user.role, 'admin');
   assert.equal(joaoReg.user.role, 'user');
 
+  const appOwner = await createClient(wsUrl);
   const joao = await createClient(wsUrl);
   const maria = await createClient(wsUrl);
   t.after(async () => {
+    await appOwner.close();
     await joao.close();
     await maria.close();
   });
+
+  appOwner.send({ type: 'hello', token: appOwnerReg.token });
+  const ownerWelcome = await appOwner.waitFor((m) => m.type === 'welcome');
+  assert.equal(ownerWelcome.isGlobalAdmin, true);
 
   joao.send({ type: 'hello', token: joaoReg.token });
   const joaoWelcome = await joao.waitFor((m) => m.type === 'welcome');
   assert.equal(joaoWelcome.activeServerId, 'main');
   assert.equal(joaoWelcome.role, 'user');
+  assert.equal(joaoWelcome.isGlobalAdmin, false);
 
   maria.send({ type: 'hello', token: mariaReg.token });
-  await maria.waitFor((m) => m.type === 'welcome');
+  const mariaWelcome = await maria.waitFor((m) => m.type === 'welcome');
+  assert.equal(mariaWelcome.servers.length, 1); // Apenas 'main'
 
   // 1. João cria seu próprio servidor "Clã do CS2" e vira Admin APENAS nele
   joao.send({ type: 'create-server', name: 'Clã do CS2' });
@@ -534,6 +555,16 @@ test('Open Speak v2.0: servidores individuais estilo Discord, convites, isolamen
   assert.equal(joaoSwitched.role, 'admin');
   const inviteCode = joaoSwitched.activeServer.inviteCode;
   assert.ok(inviteCode && inviteCode.length >= 4);
+
+  // João (apenas Admin do próprio grupo) NÃO tem acesso ao BD global de servidores
+  joao.send({ type: 'admin-action', action: 'list-all-servers' });
+  const joaoDbDenied = await joao.waitFor((m) => m.type === 'error' && m.code === 'FORBIDDEN');
+  assert.equal(joaoDbDenied.code, 'FORBIDDEN');
+
+  // Dono do App TEM acesso ao BD global de servidores da comunidade
+  appOwner.send({ type: 'admin-action', action: 'list-all-servers' });
+  const ownerAllSrvs = await appOwner.waitFor((m) => m.type === 'all-servers-list');
+  assert.ok(ownerAllSrvs.servers.some((s) => s.id === joaoSwitched.activeServerId && s.ownerUsername === 'JoaoCriador'));
 
   // 2. Endpoint público de convite (/api/invites/:code) retorna nome e contagem
   const invRes = await fetch(`${url}/api/invites/${encodeURIComponent(inviteCode)}`);
@@ -544,29 +575,97 @@ test('Open Speak v2.0: servidores individuais estilo Discord, convites, isolamen
 
   // 3. João cria uma categoria e sala permanente dentro do servidor dele
   joao.send({ type: 'admin-action', action: 'create-category', name: 'Counter-Strike' });
-  const csState = await joao.waitFor(
+  const stateWithCat = await joao.waitFor(
     (m) => m.type === 'state' && m.state.channels.some((c) => c.name === 'Counter-Strike' && c.isCategory)
   );
+  const csCat = stateWithCat.state.channels.find((c) => c.name === 'Counter-Strike' && c.isCategory);
   // Maria (no servidor main) NÃO vê a categoria do servidor do João
   await maria.expectNoMessage((m) => m.type === 'state' && m.state.channels.some((c) => c.name === 'Counter-Strike'), 120);
 
-  // 4. Maria entra no servidor do João usando o link de convite completo
+  // 3b. João tenta apagar o Lobby enquanto ele é a ÚNICA sala -> retorna LAST_ROOM
+  const customLobbyId = joaoSwitched.currentChannelId;
+  joao.send({ type: 'admin-action', action: 'delete-channel', targetChannelId: customLobbyId });
+  const lastRoomErr = await joao.waitFor((m) => m.type === 'error' && m.code === 'LAST_ROOM');
+  assert.equal(lastRoomErr.code, 'LAST_ROOM');
+
+  // João cria uma nova sala permanente "Espera AFK" e agora CONSEGUE apagar o Lobby do servidor criado!
+  joao.send({
+    type: 'create-channel',
+    name: 'Espera AFK',
+    parentId: csCat.id,
+    permanent: true,
+    mutedRoom: false,
+    autoJoin: false
+  });
+  const stateWithAfk = await joao.waitFor(
+    (m) => m.type === 'state' && m.state.channels.some((c) => c.name === 'Espera AFK')
+  );
+  const afkRoom = stateWithAfk.state.channels.find((c) => c.name === 'Espera AFK');
+  assert.equal(afkRoom.mutedRoom, false);
+
+  joao.send({ type: 'admin-action', action: 'delete-channel', targetChannelId: customLobbyId });
+  const joaoMovedFallback = await joao.waitFor(
+    (m) => m.type === 'channel-joined' && m.channelId === afkRoom.id
+  );
+  assert.equal(joaoMovedFallback.channelName, 'Espera AFK');
+
+  // 4. Maria entra no servidor do João usando o link de convite completo (cai direto na sala restante "Espera AFK")
   maria.send({ type: 'join-server', inviteCode: `${url}/join?convite=${inviteCode}` });
   const mariaJoined = await maria.waitFor((m) => m.type === 'server-switched' && m.activeServerId === joaoSwitched.activeServerId);
   assert.equal(mariaJoined.role, 'user');
+  assert.equal(mariaJoined.currentChannelId, afkRoom.id);
   assert.ok(mariaJoined.state.channels.some((c) => c.name === 'Counter-Strike'));
+  assert.equal(mariaJoined.state.channels.some((c) => c.id === customLobbyId), false);
 
-  // 5. João promove Maria a Moderador no servidor dele e depois volta para 'main' (onde João é user comum)
-  joao.send({ type: 'admin-action', action: 'set-role', username: 'MariaAmiga', value: 'mod' });
-  const mariaMod = await maria.waitFor((m) => m.type === 'admin-auth' && m.role === 'mod');
-  assert.equal(mariaMod.role, 'mod');
+  // 4b. João edita "Espera AFK" para virar "Sala Silenciosa" + Sala Mutada (mic bloqueado)
+  joao.send({
+    type: 'admin-action',
+    action: 'edit-channel',
+    targetChannelId: afkRoom.id,
+    name: 'Sala Silenciosa',
+    description: 'Apenas ouvintes',
+    mutedRoom: true
+  });
+  const mariaMutedEvt = await maria.waitFor((m) => m.type === 'channel-muted' && m.channelId === afkRoom.id);
+  assert.equal(mariaMutedEvt.mutedRoom, true);
 
-  joao.send({ type: 'switch-server', serverId: 'main' });
-  const joaoBackMain = await joao.waitFor((m) => m.type === 'server-switched' && m.activeServerId === 'main');
-  assert.equal(joaoBackMain.role, 'user');
+  // Maria tenta ativar speaking na sala mutada -> servidor bloqueia speaking=false
+  maria.send({ type: 'user-state', speaking: true });
+  await joao.expectNoMessage((m) => m.type === 'speaking' && m.userId === mariaJoined.user?.id && m.speaking === true, 120);
 
-  // 6. João exclui o servidor dele -> Maria volta automaticamente para 'main'
+  // 5. João promove Maria a Admin (líder) no servidor dele — mas Maria AINDA não pode excluir o servidor (só dono ou Dono do App!)
+  joao.send({ type: 'admin-action', action: 'set-role', username: 'MariaAmiga', value: 'admin' });
+  const mariaLeader = await maria.waitFor((m) => m.type === 'admin-auth' && m.role === 'admin');
+  assert.equal(mariaLeader.role, 'admin');
+
+  maria.send({ type: 'delete-server', serverId: joaoSwitched.activeServerId });
+  const mariaDelDenied = await maria.waitFor((m) => m.type === 'error' && m.code === 'FORBIDDEN');
+  assert.equal(mariaDelDenied.code, 'FORBIDDEN');
+
+  // Maria volta para 'main' (onde o servidor do João ainda está na barra lateral dela)
+  maria.send({ type: 'switch-server', serverId: 'main' });
+  const mariaOnMain = await maria.waitFor((m) => m.type === 'server-switched' && m.activeServerId === 'main');
+  assert.ok(mariaOnMain.servers.some((s) => s.id === joaoSwitched.activeServerId));
+
+  // 6. João exclui o servidor dele -> SOME IMEDIATAMENTE da barra lateral da Maria mesmo ela estando em 'main'!
   joao.send({ type: 'delete-server', serverId: joaoSwitched.activeServerId });
-  const mariaReturned = await maria.waitFor((m) => m.type === 'server-switched' && m.activeServerId === 'main');
-  assert.equal(mariaReturned.activeServerId, 'main');
+  await joao.waitFor((m) => m.type === 'server-switched' && m.activeServerId === 'main');
+  const mariaUpdatedRail = await maria.waitFor(
+    (m) => m.type === 'servers-list' && !m.servers.some((s) => s.id === joaoSwitched.activeServerId)
+  );
+  assert.equal(mariaUpdatedRail.servers.some((s) => s.id === joaoSwitched.activeServerId), false);
+
+  // 7. Link antigo do servidor excluído agora dá expirado (/api/invites -> 404, join-server -> INVALID_INVITE, hello -> expiredInvite)
+  const deadInvRes = await fetch(`${url}/api/invites/${encodeURIComponent(inviteCode)}`);
+  assert.equal(deadInvRes.status, 404);
+
+  maria.send({ type: 'join-server', inviteCode });
+  const deadJoinErr = await maria.waitFor((m) => m.type === 'error' && m.code === 'INVALID_INVITE');
+  assert.equal(deadJoinErr.code, 'INVALID_INVITE');
+
+  const lateVisitor = await createClient(wsUrl);
+  t.after(async () => lateVisitor.close());
+  lateVisitor.send({ type: 'hello', token: mariaReg.token, inviteCode });
+  const lateWelcome = await lateVisitor.waitFor((m) => m.type === 'welcome');
+  assert.equal(lateWelcome.expiredInvite, true);
 });

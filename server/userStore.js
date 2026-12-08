@@ -211,6 +211,7 @@ export class UserStore {
           is_category BOOLEAN NOT NULL DEFAULT FALSE,
           parent_id TEXT,
           password_hash TEXT,
+          muted_room BOOLEAN NOT NULL DEFAULT FALSE,
           sort_order INT NOT NULL DEFAULT 0,
           created_at BIGINT NOT NULL
         );
@@ -218,6 +219,10 @@ export class UserStore {
 
       await this.pool.query(`
         ALTER TABLE openspeak_channels ADD COLUMN IF NOT EXISTS server_id TEXT NOT NULL DEFAULT 'main';
+      `);
+
+      await this.pool.query(`
+        ALTER TABLE openspeak_channels ADD COLUMN IF NOT EXISTS muted_room BOOLEAN NOT NULL DEFAULT FALSE;
       `);
 
       // Migra banimentos legados (se existirem) para o servidor principal
@@ -296,7 +301,7 @@ export class UserStore {
       }
 
       const chRes = await this.pool.query(
-        'SELECT id, server_id, name, description, is_category, parent_id, password_hash, sort_order, created_at FROM openspeak_channels ORDER BY sort_order ASC, created_at ASC'
+        'SELECT id, server_id, name, description, is_category, parent_id, password_hash, muted_room, sort_order, created_at FROM openspeak_channels ORDER BY sort_order ASC, created_at ASC'
       );
       for (const row of chRes.rows) {
         this.channels.set(row.id, {
@@ -307,6 +312,7 @@ export class UserStore {
           isCategory: Boolean(row.is_category),
           parentId: row.parent_id || null,
           passwordHash: row.password_hash || null,
+          mutedRoom: Boolean(row.muted_room),
           order: Number(row.sort_order) || 0,
           createdAt: Number(row.created_at) || Date.now()
         });
@@ -453,6 +459,7 @@ export class UserStore {
           isCategory: Boolean(ch.isCategory),
           parentId: ch.parentId ? String(ch.parentId) : null,
           passwordHash: ch.passwordHash ? String(ch.passwordHash) : null,
+          mutedRoom: Boolean(ch.mutedRoom),
           order: Number(ch.order) || 0,
           createdAt: Number(ch.createdAt) || Date.now()
         });
@@ -752,6 +759,27 @@ export class UserStore {
     });
   }
 
+  getServerMemberUsernames(serverId) {
+    const memMap = this.memberships.get(serverId);
+    if (!memMap) return [];
+    return Array.from(memMap.keys());
+  }
+
+  listAllServersDetailed(getOnlineCount = () => 0, getChannelCount = () => 0) {
+    return this.listAllServers().map((srv) => ({
+      id: srv.id,
+      name: srv.name,
+      icon: srv.icon || '',
+      ownerUsername: srv.ownerUsername,
+      inviteCode: srv.inviteCode,
+      isMain: srv.id === DEFAULT_SERVER_ID,
+      memberCount: this.memberships.get(srv.id)?.size || 0,
+      onlineCount: Number(getOnlineCount(srv.id)) || 0,
+      channelCount: Number(getChannelCount(srv.id)) || 0,
+      createdAt: srv.createdAt
+    }));
+  }
+
   async createServer({ name, ownerUsername, icon = '' }) {
     const cleanName = normalizeUsername(name).slice(0, 32);
     if (cleanName.length < 2) {
@@ -1045,18 +1073,19 @@ export class UserStore {
       isCategory: Boolean(channel.isCategory),
       parentId: channel.parentId ? String(channel.parentId) : null,
       passwordHash: channel.passwordHash ? String(channel.passwordHash) : null,
+      mutedRoom: Boolean(channel.mutedRoom),
       order: Number(channel.order) || 0,
       createdAt: Number(channel.createdAt) || Date.now()
     };
     this.channels.set(record.id, record);
     if (this.pool) {
       await this.pool.query(
-        `INSERT INTO openspeak_channels (id, server_id, name, description, is_category, parent_id, password_hash, sort_order, created_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+        `INSERT INTO openspeak_channels (id, server_id, name, description, is_category, parent_id, password_hash, muted_room, sort_order, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
          ON CONFLICT (id)
          DO UPDATE SET server_id = EXCLUDED.server_id, name = EXCLUDED.name, description = EXCLUDED.description,
                        is_category = EXCLUDED.is_category, parent_id = EXCLUDED.parent_id,
-                       password_hash = EXCLUDED.password_hash, sort_order = EXCLUDED.sort_order`,
+                       password_hash = EXCLUDED.password_hash, muted_room = EXCLUDED.muted_room, sort_order = EXCLUDED.sort_order`,
         [
           record.id,
           record.serverId,
@@ -1065,6 +1094,7 @@ export class UserStore {
           record.isCategory,
           record.parentId,
           record.passwordHash,
+          record.mutedRoom,
           record.order,
           record.createdAt
         ]

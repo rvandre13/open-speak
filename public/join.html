@@ -96,34 +96,65 @@
     document.getElementById('btn-open-web').href = webLink;
 
     const pill = document.getElementById('join-channel-pill');
-    if (convite) {
-      pill.textContent = `Convite: ${convite}`;
-      pill.classList.remove('hidden');
-      fetch(`/api/invites/${encodeURIComponent(convite)}`)
-        .then((r) => (r.ok ? r.json() : null))
-        .then((data) => {
-          if (data?.ok && data.server) {
-            document.querySelector('h1').textContent = data.server.name;
-            pill.textContent = `Servidor • ${data.server.memberCount} membros • ${data.server.onlineCount} online`;
-          }
-        })
-        .catch(() => {});
-    } else if (canal) {
-      pill.textContent = `Sala: #${canal}`;
-      pill.classList.remove('hidden');
+    const titleEl = document.querySelector('h1');
+    const subtitleEl = document.getElementById('join-subtitle');
+    const btnDesktop = document.getElementById('btn-open-desktop');
+    const btnWeb = document.getElementById('btn-open-web');
+    const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+
+    function launchNormal() {
+      if (isMobile) {
+        window.location.replace(webLink);
+      } else {
+        window.location.href = deepLink.toString();
+        setTimeout(() => {
+          subtitleEl.textContent =
+            'Se o aplicativo não abriu automaticamente, clique abaixo ou entre pelo navegador.';
+        }, 1800);
+      }
     }
 
-    const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
-    if (isMobile) {
-      // No celular redireciona direto para a versão web responsiva
-      window.location.replace(webLink);
+    function showExpiredState() {
+      titleEl.textContent = 'Link de convite expirado';
+      subtitleEl.textContent =
+        'Este link de convite expirou, foi renovado ou o servidor foi excluído pelo dono.';
+      pill.textContent = 'Convite inválido ou expirado';
+      pill.style.color = '#fca5a5';
+      pill.style.borderColor = 'rgba(239, 68, 68, 0.45)';
+      pill.classList.remove('hidden');
+      btnDesktop.classList.add('hidden');
+      btnWeb.textContent = 'Abrir Open Speak mesmo assim';
+      btnWeb.href = '/';
+    }
+
+    if (convite) {
+      subtitleEl.textContent = 'Verificando convite...';
+      fetch(`/api/invites/${encodeURIComponent(convite)}`)
+        .then(async (r) => {
+          if (!r.ok) {
+            showExpiredState();
+            return;
+          }
+          const data = await r.json().catch(() => null);
+          if (!data?.ok || !data.server) {
+            showExpiredState();
+            return;
+          }
+          titleEl.textContent = data.server.name;
+          subtitleEl.textContent = 'Abrindo o aplicativo desktop...';
+          pill.textContent = `Servidor • ${data.server.memberCount} membros • ${data.server.onlineCount} online`;
+          pill.classList.remove('hidden');
+          launchNormal();
+        })
+        .catch(() => {
+          launchNormal();
+        });
     } else {
-      // No PC tenta abrir automaticamente o Open Speak Desktop via protocolo openspeak://
-      window.location.href = deepLink.toString();
-      setTimeout(() => {
-        document.getElementById('join-subtitle').textContent =
-          'Se o aplicativo não abriu automaticamente, clique abaixo ou entre pelo navegador.';
-      }, 1800);
+      if (canal) {
+        pill.textContent = `Sala: #${canal}`;
+        pill.classList.remove('hidden');
+      }
+      launchNormal();
     }
   </script>
 </body>

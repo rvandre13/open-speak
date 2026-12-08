@@ -1,5 +1,5 @@
-import { AudioEngine } from './audio.js?v=16';
-import { RtcManager } from './rtc.js?v=16';
+import { AudioEngine } from './audio.js?v=18';
+import { RtcManager } from './rtc.js?v=18';
 
 const PREFS_KEY = 'openspeak_prefs_v1';
 const AUDIO_MIGRATION_VERSION = 3;
@@ -237,7 +237,12 @@ function isSafeForGlobalShortcut(shortcutCode) {
 // Elementos DOM
 const el = {
   serverName: document.getElementById('server-name'),
+  groupBarIcon: document.getElementById('group-bar-icon'),
   btnCopyServerInvite: document.getElementById('btn-copy-server-invite'),
+  groupModPill: document.getElementById('group-mod-pill'),
+  btnGroupAdmin: document.getElementById('btn-group-admin'),
+  btnGroupRename: document.getElementById('btn-group-rename'),
+  btnGroupDelete: document.getElementById('btn-group-delete'),
   connectionPill: document.getElementById('connection-pill'),
   connectionText: document.getElementById('connection-text'),
   voicePingBadge: document.getElementById('voice-ping-badge'),
@@ -324,7 +329,20 @@ const el = {
   inputChannelPass: document.getElementById('input-channel-pass'),
   channelPermanentField: document.getElementById('channel-permanent-field'),
   checkChannelPermanent: document.getElementById('check-channel-permanent'),
+  channelMutedField: document.getElementById('channel-muted-field'),
+  checkChannelMuted: document.getElementById('check-channel-muted'),
   newChannelHint: document.getElementById('new-channel-hint'),
+
+  modalEditChannel: document.getElementById('modal-edit-channel'),
+  formEditChannel: document.getElementById('form-edit-channel'),
+  editChannelName: document.getElementById('edit-channel-name'),
+  editChannelCategoryField: document.getElementById('edit-channel-category-field'),
+  editChannelCategory: document.getElementById('edit-channel-category'),
+  editChannelDesc: document.getElementById('edit-channel-desc'),
+  editChannelPass: document.getElementById('edit-channel-pass'),
+  editChannelClearPassField: document.getElementById('edit-channel-clear-pass-field'),
+  checkEditChannelClearPass: document.getElementById('check-edit-channel-clear-pass'),
+  checkEditChannelMuted: document.getElementById('check-edit-channel-muted'),
 
   modalNewCategory: document.getElementById('modal-new-category'),
   formNewCategory: document.getElementById('form-new-category'),
@@ -340,6 +358,9 @@ const el = {
   modalRenameServer: document.getElementById('modal-rename-server'),
   formRenameServer: document.getElementById('form-rename-server'),
   inputRenameServerName: document.getElementById('input-rename-server-name'),
+
+  modalInviteExpired: document.getElementById('modal-invite-expired'),
+  inviteExpiredMessage: document.getElementById('invite-expired-message'),
 
   modalMediaViewer: document.getElementById('modal-media-viewer'),
   mediaViewerImg: document.getElementById('media-viewer-img'),
@@ -411,9 +432,16 @@ const el = {
   btnLogout: document.getElementById('btn-logout'),
 
   modalBans: document.getElementById('modal-bans'),
+  adminPanelTitle: document.getElementById('admin-panel-title'),
   dbStorageBadge: document.getElementById('db-storage-badge'),
+  adminTabsBar: document.getElementById('admin-tabs-bar'),
+  btnAdminTabAccounts: document.getElementById('btn-admin-tab-accounts'),
+  btnAdminTabServers: document.getElementById('btn-admin-tab-servers'),
   adminTabAccounts: document.getElementById('admin-tab-accounts'),
   adminTabBans: document.getElementById('admin-tab-bans'),
+  adminTabServers: document.getElementById('admin-tab-servers'),
+  inputServerDbSearch: document.getElementById('input-server-db-search'),
+  allServersList: document.getElementById('all-servers-list'),
   adminServerInviteBox: document.getElementById('admin-server-invite-box'),
   adminServerInviteUrl: document.getElementById('admin-server-invite-url'),
   btnAdminCopyInvite: document.getElementById('btn-admin-copy-invite'),
@@ -456,6 +484,7 @@ const state = {
   activeServer: null,
   servers: [],
   isGlobalAdmin: false,
+  adminModalMode: 'group', // 'app' | 'group'
   renamingServerId: null,
   userId: null,
   role: 'user',
@@ -464,9 +493,13 @@ const state = {
   serverState: { channels: [], totalUsers: 0 },
   collapsedCategories: new Set(),
   renamingCategoryId: null,
+  editingChannelId: null,
   draggingUser: null,
+  draggingChannel: null,
   accounts: [],
   accountSearch: '',
+  allServers: [],
+  serverDbSearch: '',
   resetPasswordTarget: null,
   editingPermsTarget: null,
   uploadingMedia: false,
@@ -805,6 +838,8 @@ if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
 function updateVoiceModeLabel() {
   if (audio.serverMuted) {
     el.voiceModeLabel.textContent = 'Mutado pelo Admin';
+  } else if (audio.channelMuted) {
+    el.voiceModeLabel.textContent = 'Sala mutada (mic bloqueado)';
   } else if (audio.deafened) {
     el.voiceModeLabel.textContent = 'Áudio silenciado';
   } else if (audio.muted) {
@@ -820,20 +855,16 @@ function updateVoiceModeLabel() {
 }
 
 function syncAdminButton() {
-  const isAdmin = state.role === 'admin';
-  const isMod = state.role === 'mod';
-  el.btnAdmin.classList.toggle('btn-admin-active', isAdmin);
-  el.btnAdmin.classList.toggle('btn-mod-active', isMod);
+  // Botão na Barra Superior 1 é exclusivo do Administrador Dono do Aplicativo
+  el.btnAdmin.classList.toggle('btn-admin-active', Boolean(state.isGlobalAdmin));
+  el.btnAdmin.classList.remove('btn-mod-active');
 
-  if (isAdmin) {
-    el.btnAdmin.textContent = 'ADMIN';
-    el.btnAdmin.title = 'Abrir Painel de Administração (Contas, Cargos e Banimentos)';
-  } else if (isMod) {
-    el.btnAdmin.textContent = 'MOD';
-    el.btnAdmin.title = 'Você é Moderador (pode mover, mutar e kickar usuários comuns)';
+  if (state.isGlobalAdmin) {
+    el.btnAdmin.textContent = 'ADMIN APP';
+    el.btnAdmin.title = 'Painel Global do Aplicativo (Banco de Contas + Servidores da Comunidade)';
   } else {
     el.btnAdmin.textContent = 'Admin';
-    el.btnAdmin.title = 'Ativar conta como Administrador com código';
+    el.btnAdmin.title = 'Ativar token de Administrador do Aplicativo';
   }
 
   if (state.connected && state.username) {
@@ -1036,9 +1067,32 @@ function getServerGradient(serverId) {
 
 function syncActiveServerInviteUi() {
   const srv = state.activeServer;
+  const isGroupAdmin = state.connected && state.role === 'admin';
+  const isGroupMod = state.connected && state.role === 'mod';
+  const canDeleteGroup = state.connected && Boolean(srv && !srv.isMain && (srv.isOwner || state.isGlobalAdmin));
+
+  if (el.groupBarIcon) {
+    el.groupBarIcon.textContent = srv ? srv.icon || getServerInitials(srv.name) : 'OS';
+    el.groupBarIcon.style.background = getServerGradient(srv?.id || 'main');
+  }
   if (el.btnCopyServerInvite) {
     el.btnCopyServerInvite.classList.toggle('hidden', !(state.connected && srv?.inviteCode));
   }
+  if (el.groupModPill) {
+    el.groupModPill.classList.toggle('hidden', !isGroupMod);
+  }
+  if (el.btnGroupAdmin) {
+    el.btnGroupAdmin.classList.toggle('hidden', !isGroupAdmin);
+  }
+  if (el.btnGroupRename) {
+    el.btnGroupRename.classList.toggle('hidden', !isGroupAdmin);
+  }
+  if (el.btnGroupDelete) {
+    el.btnGroupDelete.classList.toggle('hidden', !canDeleteGroup);
+  }
+
+  const showAppDbMode = state.adminModalMode === 'app' && state.isGlobalAdmin;
+
   if (el.adminServerInviteBox && el.adminServerInviteUrl) {
     if (srv?.inviteCode && state.role === 'admin') {
       el.adminServerInviteUrl.textContent = getServerInviteUrl(srv.inviteCode);
@@ -1047,10 +1101,36 @@ function syncActiveServerInviteUi() {
       el.adminServerInviteBox.classList.add('hidden');
     }
   }
+  if (el.dbStorageBadge) {
+    el.dbStorageBadge.classList.toggle('hidden', !showAppDbMode);
+  }
+  if (el.btnAdminTabServers) {
+    el.btnAdminTabServers.classList.toggle('hidden', !showAppDbMode);
+  }
+  if (el.adminTabsBar) {
+    el.adminTabsBar.classList.toggle('cols-3', showAppDbMode);
+  }
+  if (el.btnAdminTabAccounts) {
+    el.btnAdminTabAccounts.textContent =
+      showAppDbMode && state.activeServerId === 'main' ? 'Contas no Banco' : 'Membros & Líderes';
+  }
+  if (el.adminPanelTitle) {
+    el.adminPanelTitle.textContent = showAppDbMode
+      ? 'Painel do Aplicativo (Banco de Dados)'
+      : `Admin do Grupo — ${srv?.name || 'Servidor'}`;
+  }
   if (el.formAdminCreateAccount) {
-    const canGlobalAccounts = state.activeServerId === 'main' && state.isGlobalAdmin;
+    const canGlobalAccounts = showAppDbMode && state.activeServerId === 'main';
     el.formAdminCreateAccount.classList.toggle('hidden', !canGlobalAccounts);
   }
+}
+
+function openInviteExpiredModal(message) {
+  if (el.inviteExpiredMessage) {
+    el.inviteExpiredMessage.textContent =
+      message || 'Este link de convite expirou, foi renovado ou o servidor foi excluído pelo dono.';
+  }
+  openModal('modal-invite-expired');
 }
 
 function renderServerRail() {
@@ -1308,6 +1388,7 @@ function connectWebSocket() {
         state.currentChannelId = msg.currentChannelId;
         state.serverState = msg.state;
         audio.setServerMuted(false);
+        audio.setChannelMuted(Boolean(msg.channelMuted));
         rtc.setIceServers(msg.iceServers);
 
         if (state.serverOrigin && state.authToken) {
@@ -1335,6 +1416,11 @@ function connectWebSocket() {
         syncUrlChannel(msg.currentChannelId);
         appendSystemMessage(`Conectado a ${msg.serverName}.`);
         if (msg.notice) showToast(msg.notice);
+        if (msg.expiredInvite) {
+          openInviteExpiredModal(msg.inviteError);
+        } else if (msg.inviteError) {
+          showToast(msg.inviteError, true);
+        }
         const initialCh = findChannelById(msg.currentChannelId);
         audio.notify('self-join', {
           nickname: state.username,
@@ -1372,6 +1458,7 @@ function connectWebSocket() {
         state.currentChannelId = msg.currentChannelId;
         state.serverState = msg.state;
         audio.setServerMuted(false);
+        audio.setChannelMuted(Boolean(msg.channelMuted));
 
         if (state.serverOrigin) {
           prefs.lastServerByOrigin[state.serverOrigin] = state.activeServerId;
@@ -1427,6 +1514,8 @@ function connectWebSocket() {
 
       case 'channel-joined': {
         state.currentChannelId = msg.channelId;
+        audio.setChannelMuted(Boolean(msg.channelMuted));
+        syncVoiceButtons();
         closeContextMenu();
         closeModal('modal-password');
         renderChannelTree();
@@ -1444,13 +1533,41 @@ function connectWebSocket() {
           appendSystemMessage(`Você entrou em #${chName}.`);
           audio.notify('self-join', { nickname: state.username, channelName: chName });
         }
+        if (msg.channelMuted) {
+          appendSystemMessage('Esta é uma sala mutada: o microfone fica bloqueado enquanto você estiver aqui.');
+          showToast('Sala mutada: seu microfone está bloqueado aqui.');
+        }
 
         await rtc.connectToPeers(msg.peers || []);
         break;
       }
 
+      case 'channel-muted': {
+        if (msg.channelId === state.currentChannelId) {
+          const isMutedRoom = Boolean(msg.mutedRoom);
+          audio.setChannelMuted(isMutedRoom);
+          syncVoiceButtons();
+          audio.playCue(isMutedRoom ? 'alert' : 'unmute');
+          showToast(
+            isMutedRoom
+              ? `Esta sala foi mutada por ${msg.by || 'Admin'}: seu microfone está bloqueado aqui.`
+              : `Microfone liberado nesta sala por ${msg.by || 'Admin'}.`,
+            isMutedRoom
+          );
+          appendSystemMessage(
+            isMutedRoom
+              ? `Sala configurada como mutada por ${msg.by || 'Admin'} (microfone bloqueado).`
+              : `Bloqueio de microfone da sala removido por ${msg.by || 'Admin'}.`
+          );
+        }
+        break;
+      }
+
       case 'admin-auth': {
         state.role = msg.role === 'admin' || msg.role === 'mod' ? msg.role : 'user';
+        if (typeof msg.isGlobalAdmin === 'boolean') {
+          state.isGlobalAdmin = msg.isGlobalAdmin;
+        }
         if (msg.permissions && typeof msg.permissions === 'object') {
           state.permissions = msg.permissions;
         }
@@ -1459,6 +1576,7 @@ function connectWebSocket() {
           savePrefs(prefs);
         }
         syncAdminButton();
+        syncActiveServerInviteUi();
         closeModal('modal-admin');
         renderChannelTree();
         if (msg.permissionsUpdated) {
@@ -1486,6 +1604,13 @@ function connectWebSocket() {
         if (msg.storageType) updateStorageBadge(msg.storageType);
         if (msg.notice) showToast(msg.notice);
         renderAccountsList();
+        break;
+      }
+
+      case 'all-servers-list': {
+        state.allServers = Array.isArray(msg.servers) ? msg.servers : [];
+        if (msg.storageType) updateStorageBadge(msg.storageType);
+        renderAllServersList();
         break;
       }
 
@@ -1594,6 +1719,8 @@ function connectWebSocket() {
           refreshSavedSessionBanner();
           showToast(msg.message || 'Faça login novamente.', true);
           openModal('modal-connect');
+        } else if (msg.code === 'INVALID_INVITE') {
+          openInviteExpiredModal(msg.message);
         } else {
           showToast(msg.message || 'Erro no servidor.', true);
         }
@@ -1787,14 +1914,96 @@ async function populateAudioDevices() {
   }
 }
 
-// Renderização da Árvore de Canais (Categorias + Salas) com Drag & Drop + Menu de Contexto (Botão Direito)
+// Renderização da Árvore de Canais (Categorias + Salas) com Drag & Drop completo + Menu de Contexto
+function clearChannelDragStyles() {
+  document
+    .querySelectorAll('#channel-tree .dragging-ch, #channel-tree .drop-before, #channel-tree .drop-after, #channel-tree .drop-into, #channel-tree .drop-target')
+    .forEach((elNode) => {
+      elNode.classList.remove('dragging-ch', 'drop-before', 'drop-after', 'drop-into', 'drop-target');
+    });
+  document.getElementById('root-drop-zone')?.classList.add('hidden');
+}
+
+function sendChannelReorder({ draggedId, draggedIsCategory, targetId = null, targetParentId = null, position = 'after' }) {
+  const all = state.serverState.channels || [];
+
+  if (draggedIsCategory) {
+    const cats = all.filter((c) => c.isCategory && c.id !== draggedId);
+    const targetIdx = cats.findIndex((c) => c.id === targetId);
+    const insertAt = targetIdx === -1 ? cats.length : position === 'before' ? targetIdx : targetIdx + 1;
+    cats.splice(insertAt, 0, { id: draggedId });
+    const updates = cats.map((c, idx) => ({ id: c.id, order: (idx + 1) * 10 }));
+    sendWs({ type: 'admin-action', action: 'reorder-channels', updates });
+    return;
+  }
+
+  const nextParentId = targetParentId || null;
+  const siblings = all.filter(
+    (c) => !c.isCategory && (c.parentId || null) === nextParentId && c.id !== draggedId
+  );
+
+  if (position === 'into' || !targetId) {
+    siblings.push({ id: draggedId });
+  } else {
+    const targetIdx = siblings.findIndex((c) => c.id === targetId);
+    const insertAt = targetIdx === -1 ? siblings.length : position === 'before' ? targetIdx : targetIdx + 1;
+    siblings.splice(insertAt, 0, { id: draggedId });
+  }
+
+  const updates = siblings.map((c, idx) => ({
+    id: c.id,
+    parentId: nextParentId,
+    order: (idx + 1) * 10
+  }));
+  sendWs({ type: 'admin-action', action: 'reorder-channels', updates });
+}
+
 function createRoomNode(ch) {
+  const canManage = hasPerm('manageChannels');
   const node = document.createElement('div');
   node.className = 'channel-node';
   node.dataset.channelId = ch.id;
 
-  // Alvo de soltar (Drag & Drop para mover usuário entre salas)
+  const row = document.createElement('div');
+  row.className = `channel-row ${ch.id === state.currentChannelId ? 'active' : ''}${canManage ? ' draggable-channel' : ''}`;
+  row.setAttribute('role', 'treeitem');
+  row.dataset.channelId = ch.id;
+  row.title = canManage
+    ? `${ch.description || ch.name} • Arraste para reordenar ou mover para uma categoria`
+    : ch.description || ch.name;
+
+  if (canManage) {
+    row.draggable = true;
+    row.addEventListener('dragstart', (e) => {
+      e.stopPropagation();
+      state.draggingUser = null;
+      state.draggingChannel = { id: ch.id, isCategory: false, parentId: ch.parentId || null };
+      row.classList.add('dragging-ch');
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', `channel:${ch.id}`);
+      closeContextMenu();
+      if (ch.parentId) {
+        document.getElementById('root-drop-zone')?.classList.remove('hidden');
+      }
+    });
+    row.addEventListener('dragend', () => {
+      state.draggingChannel = null;
+      clearChannelDragStyles();
+    });
+  }
+
+  // Alvo de soltar (Drag & Drop para mover usuário OU reorganizar sala)
   node.addEventListener('dragover', (e) => {
+    if (state.draggingChannel && !state.draggingChannel.isCategory && state.draggingChannel.id !== ch.id) {
+      e.preventDefault();
+      e.stopPropagation();
+      e.dataTransfer.dropEffect = 'move';
+      const rect = row.getBoundingClientRect();
+      const isBefore = e.clientY < rect.top + rect.height / 2;
+      node.classList.toggle('drop-before', isBefore);
+      node.classList.toggle('drop-after', !isBefore);
+      return;
+    }
     if (!state.draggingUser || state.draggingUser.fromChannelId === ch.id) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = 'move';
@@ -1803,13 +2012,31 @@ function createRoomNode(ch) {
 
   node.addEventListener('dragleave', (e) => {
     if (!node.contains(e.relatedTarget)) {
-      node.classList.remove('drop-target');
+      node.classList.remove('drop-target', 'drop-before', 'drop-after');
     }
   });
 
   node.addEventListener('drop', (e) => {
     e.preventDefault();
-    node.classList.remove('drop-target');
+    e.stopPropagation();
+
+    if (state.draggingChannel && !state.draggingChannel.isCategory && state.draggingChannel.id !== ch.id) {
+      const rect = row.getBoundingClientRect();
+      const position = e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+      const dragged = state.draggingChannel;
+      state.draggingChannel = null;
+      clearChannelDragStyles();
+      sendChannelReorder({
+        draggedId: dragged.id,
+        draggedIsCategory: false,
+        targetId: ch.id,
+        targetParentId: ch.parentId || null,
+        position
+      });
+      return;
+    }
+
+    node.classList.remove('drop-target', 'drop-before', 'drop-after');
     const dragged = state.draggingUser;
     state.draggingUser = null;
     if (!dragged || dragged.fromChannelId === ch.id) return;
@@ -1826,12 +2053,6 @@ function createRoomNode(ch) {
     }
   });
 
-  const row = document.createElement('div');
-  row.className = `channel-row ${ch.id === state.currentChannelId ? 'active' : ''}`;
-  row.setAttribute('role', 'treeitem');
-  row.dataset.channelId = ch.id;
-  row.title = ch.description || ch.name;
-
   const left = document.createElement('div');
   left.className = 'channel-row-left';
 
@@ -1839,7 +2060,9 @@ function createRoomNode(ch) {
   icon.className = 'channel-icon';
   icon.innerHTML = ch.hasPassword
     ? '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>'
-    : '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>';
+    : ch.mutedRoom
+      ? '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="#fca5a5" stroke-width="2"><line x1="1" y1="1" x2="23" y2="23"/><path d="M9 9v3a3 3 0 0 0 5.12 2.12M15 9.34V4a3 3 0 0 0-5.94-.6"/><path d="M17 16.95A7 7 0 0 1 5 12v-2m14 0v2a7 7 0 0 1-.11 1.23"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>'
+      : '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>';
 
   const name = document.createElement('span');
   name.className = 'channel-name';
@@ -1849,6 +2072,14 @@ function createRoomNode(ch) {
 
   const meta = document.createElement('div');
   meta.className = 'channel-meta';
+
+  if (ch.mutedRoom) {
+    const muteTag = document.createElement('span');
+    muteTag.className = 'channel-muted-tag';
+    muteTag.textContent = 'mutada';
+    muteTag.title = 'Sala mutada: microfone bloqueado de habilitar';
+    meta.appendChild(muteTag);
+  }
 
   if (!ch.permanent) {
     const tempTag = document.createElement('span');
@@ -1927,7 +2158,7 @@ function createRoomNode(ch) {
       dot.className = 'speaking-dot';
       dot.dataset.speakingDot = user.id;
       if (user.deafened) dot.classList.add('deafened');
-      else if (user.muted || user.serverMuted) dot.classList.add('muted');
+      else if (user.muted || user.serverMuted || ch.mutedRoom) dot.classList.add('muted');
       else if (user.speaking) dot.classList.add('speaking');
 
       const nick = document.createElement('span');
@@ -2051,7 +2282,8 @@ function renderChannelTree() {
     fragment.appendChild(createRoomNode(ch));
   }
 
-  // 2. Categorias em estilo árvore com suas salas dentro
+  // 2. Categorias em estilo árvore com suas salas dentro + Drag & Drop completo
+  const canManage = hasPerm('manageChannels');
   for (const cat of categories) {
     const group = document.createElement('div');
     const isCollapsed = state.collapsedCategories.has(cat.id);
@@ -2059,8 +2291,82 @@ function renderChannelTree() {
     group.dataset.categoryId = cat.id;
 
     const header = document.createElement('div');
-    header.className = 'category-header';
-    header.title = cat.description || `${cat.name} (categoria de organização)`;
+    header.className = `category-header${canManage ? ' draggable-category' : ''}`;
+    header.title = canManage
+      ? `${cat.description || cat.name} • Arraste para reordenar ou solte uma sala aqui`
+      : cat.description || `${cat.name} (categoria de organização)`;
+
+    if (canManage) {
+      header.draggable = true;
+      header.addEventListener('dragstart', (e) => {
+        e.stopPropagation();
+        state.draggingUser = null;
+        state.draggingChannel = { id: cat.id, isCategory: true, parentId: null };
+        group.classList.add('dragging-ch');
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/plain', `category:${cat.id}`);
+        closeContextMenu();
+      });
+      header.addEventListener('dragend', () => {
+        state.draggingChannel = null;
+        clearChannelDragStyles();
+      });
+
+      header.addEventListener('dragover', (e) => {
+        if (!state.draggingChannel) return;
+        if (state.draggingChannel.isCategory && state.draggingChannel.id !== cat.id) {
+          e.preventDefault();
+          e.stopPropagation();
+          e.dataTransfer.dropEffect = 'move';
+          const rect = header.getBoundingClientRect();
+          const isBefore = e.clientY < rect.top + rect.height / 2;
+          group.classList.toggle('drop-before', isBefore);
+          group.classList.toggle('drop-after', !isBefore);
+          header.classList.remove('drop-into');
+        } else if (!state.draggingChannel.isCategory) {
+          e.preventDefault();
+          e.stopPropagation();
+          e.dataTransfer.dropEffect = 'move';
+          header.classList.add('drop-into');
+          group.classList.remove('drop-before', 'drop-after');
+        }
+      });
+
+      header.addEventListener('dragleave', (e) => {
+        if (!header.contains(e.relatedTarget)) {
+          header.classList.remove('drop-into');
+          group.classList.remove('drop-before', 'drop-after');
+        }
+      });
+
+      header.addEventListener('drop', (e) => {
+        if (!state.draggingChannel) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const dragged = state.draggingChannel;
+        state.draggingChannel = null;
+        const rect = header.getBoundingClientRect();
+        const position = e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+        clearChannelDragStyles();
+
+        if (dragged.isCategory && dragged.id !== cat.id) {
+          sendChannelReorder({
+            draggedId: dragged.id,
+            draggedIsCategory: true,
+            targetId: cat.id,
+            position
+          });
+        } else if (!dragged.isCategory) {
+          state.collapsedCategories.delete(cat.id);
+          sendChannelReorder({
+            draggedId: dragged.id,
+            draggedIsCategory: false,
+            targetParentId: cat.id,
+            position: 'into'
+          });
+        }
+      });
+    }
 
     const hLeft = document.createElement('div');
     hLeft.className = 'category-header-left';
@@ -2076,7 +2382,7 @@ function renderChannelTree() {
     hLeft.append(chevron, title);
     header.appendChild(hLeft);
 
-    if (hasPerm('manageChannels')) {
+    if (canManage) {
       const addBtn = document.createElement('button');
       addBtn.type = 'button';
       addBtn.className = 'category-add-btn';
@@ -2099,7 +2405,7 @@ function renderChannelTree() {
     });
 
     header.addEventListener('contextmenu', (e) => {
-      if (!hasPerm('manageChannels')) return;
+      if (!canManage) return;
       e.preventDefault();
       e.stopPropagation();
       openCategoryContextMenu(cat, e.clientX, e.clientY);
@@ -2123,6 +2429,37 @@ function renderChannelTree() {
 
     group.appendChild(childrenWrap);
     fragment.appendChild(group);
+  }
+
+  // Zona rápida para soltar uma sala fora das categorias (raiz) durante arrasto
+  if (canManage && categories.length > 0) {
+    const rootDrop = document.createElement('div');
+    rootDrop.id = 'root-drop-zone';
+    rootDrop.className = 'root-drop-zone hidden';
+    rootDrop.textContent = 'Solte aqui para tirar da categoria (raiz)';
+    rootDrop.addEventListener('dragover', (e) => {
+      if (!state.draggingChannel || state.draggingChannel.isCategory) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      rootDrop.classList.add('drop-into');
+    });
+    rootDrop.addEventListener('dragleave', () => {
+      rootDrop.classList.remove('drop-into');
+    });
+    rootDrop.addEventListener('drop', (e) => {
+      if (!state.draggingChannel || state.draggingChannel.isCategory) return;
+      e.preventDefault();
+      const dragged = state.draggingChannel;
+      state.draggingChannel = null;
+      clearChannelDragStyles();
+      sendChannelReorder({
+        draggedId: dragged.id,
+        draggedIsCategory: false,
+        targetParentId: null,
+        position: 'into'
+      });
+    });
+    fragment.appendChild(rootDrop);
   }
 
   el.channelTree.replaceChildren(fragment);
@@ -2528,6 +2865,22 @@ function openChannelContextMenu(channel, x, y) {
   });
   frag.appendChild(btnProto);
 
+  if (hasPerm('manageChannels')) {
+    const divEdit = document.createElement('div');
+    divEdit.className = 'ctx-divider';
+    frag.appendChild(divEdit);
+
+    const btnEdit = document.createElement('button');
+    btnEdit.type = 'button';
+    btnEdit.className = 'ctx-item';
+    btnEdit.textContent = '⚙ Editar configurações da sala';
+    btnEdit.addEventListener('click', () => {
+      closeContextMenu();
+      openEditChannelModal(channel);
+    });
+    frag.appendChild(btnEdit);
+  }
+
   const categories = (state.serverState.channels || []).filter((c) => c.isCategory);
   if (hasPerm('manageChannels') && categories.length > 0 && channel.id !== 'lobby') {
     const divCat = document.createElement('div');
@@ -2708,32 +3061,36 @@ function renderAccountsList() {
       controls.appendChild(btnPerms);
     }
 
-    const btnPass = document.createElement('button');
-    btnPass.type = 'button';
-    btnPass.className = 'btn-secondary btn-sm';
-    btnPass.textContent = 'Senha';
-    btnPass.title = `Redefinir senha de ${acc.username}`;
-    btnPass.addEventListener('click', () => {
-      state.resetPasswordTarget = state.resetPasswordTarget === acc.username ? null : acc.username;
-      state.editingPermsTarget = null;
-      renderAccountsList();
-    });
-    controls.appendChild(btnPass);
+    const canManageGlobalDb = state.adminModalMode === 'app' && state.isGlobalAdmin && state.activeServerId === 'main';
 
-    if (!isSelfAcc) {
-      const btnDel = document.createElement('button');
-      btnDel.type = 'button';
-      btnDel.className = 'btn-danger-sm';
-      btnDel.textContent = 'Remover';
-      btnDel.addEventListener('click', () => {
-        sendWs({
-          type: 'admin-action',
-          action: 'delete-account',
-          username: acc.username
-        });
-        showToast(`Conta ${acc.username} removida.`);
+    if (canManageGlobalDb) {
+      const btnPass = document.createElement('button');
+      btnPass.type = 'button';
+      btnPass.className = 'btn-secondary btn-sm';
+      btnPass.textContent = 'Senha';
+      btnPass.title = `Redefinir senha de ${acc.username}`;
+      btnPass.addEventListener('click', () => {
+        state.resetPasswordTarget = state.resetPasswordTarget === acc.username ? null : acc.username;
+        state.editingPermsTarget = null;
+        renderAccountsList();
       });
-      controls.appendChild(btnDel);
+      controls.appendChild(btnPass);
+
+      if (!isSelfAcc) {
+        const btnDel = document.createElement('button');
+        btnDel.type = 'button';
+        btnDel.className = 'btn-danger-sm';
+        btnDel.textContent = 'Remover';
+        btnDel.addEventListener('click', () => {
+          sendWs({
+            type: 'admin-action',
+            action: 'delete-account',
+            username: acc.username
+          });
+          showToast(`Conta ${acc.username} removida.`);
+        });
+        controls.appendChild(btnDel);
+      }
     }
 
     top.append(info, controls);
@@ -2865,6 +3222,106 @@ function renderBansList() {
   }
 }
 
+function renderAllServersList() {
+  if (!el.allServersList) return;
+  el.allServersList.replaceChildren();
+  const query = (state.serverDbSearch || '').trim().toLowerCase();
+  const filtered = query
+    ? state.allServers.filter(
+        (s) =>
+          s.name.toLowerCase().includes(query) ||
+          String(s.ownerUsername || '').toLowerCase().includes(query) ||
+          String(s.inviteCode || '').toLowerCase().includes(query)
+      )
+    : state.allServers;
+
+  if (!filtered.length) {
+    const empty = document.createElement('p');
+    empty.className = 'muted-text';
+    empty.textContent = query ? 'Nenhum servidor encontrado para este filtro.' : 'Nenhum servidor criado no banco de dados.';
+    el.allServersList.appendChild(empty);
+    return;
+  }
+
+  for (const srv of filtered) {
+    const row = document.createElement('div');
+    row.className = 'account-row-wrap';
+
+    const top = document.createElement('div');
+    top.className = 'account-row-top';
+
+    const info = document.createElement('div');
+    info.className = 'ban-info';
+
+    const titleLine = document.createElement('div');
+    titleLine.className = 'row-gap';
+
+    const nameEl = document.createElement('strong');
+    nameEl.textContent = srv.name;
+    titleLine.appendChild(nameEl);
+
+    if (srv.isMain) {
+      const badge = document.createElement('span');
+      badge.className = 'admin-badge';
+      badge.textContent = 'PRINCIPAL';
+      titleLine.appendChild(badge);
+    }
+
+    const sub = document.createElement('span');
+    sub.className = 'muted-text';
+    const createdStr = srv.createdAt ? new Date(srv.createdAt).toLocaleDateString('pt-BR') : '-';
+    sub.textContent = `Dono: ${srv.ownerUsername} • ${srv.memberCount} membros (${srv.onlineCount} online) • ${srv.channelCount} salas • Código: ${srv.inviteCode} • ${createdStr}`;
+
+    info.append(titleLine, sub);
+
+    const controls = document.createElement('div');
+    controls.className = 'account-controls';
+
+    const btnEnter = document.createElement('button');
+    btnEnter.type = 'button';
+    btnEnter.className = 'btn-secondary btn-sm';
+    btnEnter.textContent = srv.id === state.activeServerId ? 'Atual' : 'Entrar';
+    btnEnter.disabled = srv.id === state.activeServerId;
+    btnEnter.addEventListener('click', () => {
+      sendWs({ type: 'admin-action', action: 'inspect-server', serverId: srv.id });
+      closeModal('modal-bans');
+    });
+    controls.appendChild(btnEnter);
+
+    const btnInvite = document.createElement('button');
+    btnInvite.type = 'button';
+    btnInvite.className = 'btn-secondary btn-sm';
+    btnInvite.textContent = 'Convite';
+    btnInvite.addEventListener('click', async () => {
+      const link = getServerInviteUrl(srv.inviteCode);
+      try {
+        await navigator.clipboard.writeText(link);
+        showToast(`Convite de "${srv.name}" copiado!`);
+      } catch {
+        showToast(link);
+      }
+    });
+    controls.appendChild(btnInvite);
+
+    if (!srv.isMain) {
+      const btnDel = document.createElement('button');
+      btnDel.type = 'button';
+      btnDel.className = 'btn-danger-sm';
+      btnDel.textContent = 'Excluir';
+      btnDel.addEventListener('click', () => {
+        if (window.confirm(`Excluir o servidor "${srv.name}" (dono: ${srv.ownerUsername}) do banco de dados? Ele sumirá imediatamente para todos.`)) {
+          sendWs({ type: 'delete-server', serverId: srv.id });
+        }
+      });
+      controls.appendChild(btnDel);
+    }
+
+    top.append(info, controls);
+    row.appendChild(top);
+    el.allServersList.appendChild(row);
+  }
+}
+
 document.addEventListener('click', (e) => {
   if (!el.contextMenu.classList.contains('hidden') && !el.contextMenu.contains(e.target)) {
     closeContextMenu();
@@ -2876,8 +3333,11 @@ el.channelTree.addEventListener('scroll', closeContextMenu);
 function renderActiveChannelHeader() {
   const ch = findChannelById(state.currentChannelId);
   if (!ch) return;
-  el.activeChannelName.textContent = `# ${ch.name}`;
-  el.activeChannelDesc.textContent = ch.description || 'Canal de voz em tempo real.';
+  el.activeChannelName.textContent = ch.mutedRoom ? `# ${ch.name} (Mutada)` : `# ${ch.name}`;
+  const baseDesc = ch.description || 'Canal de voz em tempo real.';
+  el.activeChannelDesc.textContent = ch.mutedRoom
+    ? `${baseDesc} • Microfone bloqueado nesta sala.`
+    : baseDesc;
   el.activeChannelPeers.textContent = `${ch.userCount} ${ch.userCount === 1 ? 'na sala' : 'na sala'}`;
   el.chatInput.placeholder = `Enviar mensagem em #${ch.name}...`;
 }
@@ -3010,6 +3470,11 @@ function handleChannelClick(channel) {
 }
 
 function toggleMute() {
+  if (audio.channelMuted) {
+    audio.playCue('alert');
+    showToast('Microfone bloqueado: esta é uma sala mutada.', true);
+    return;
+  }
   const nextMuted = !audio.muted;
   audio.setMuted(nextMuted);
   audio.notify(nextMuted ? 'mute' : 'unmute');
@@ -3026,17 +3491,28 @@ function toggleDeafen() {
 }
 
 function syncVoiceButtons() {
-  el.btnMute.classList.toggle('active-danger', audio.muted);
-  el.btnMute.setAttribute('aria-pressed', String(audio.muted));
-  el.iconMicOn.classList.toggle('hidden', audio.muted);
-  el.iconMicOff.classList.toggle('hidden', !audio.muted);
+  const micLocked = Boolean(audio.channelMuted || audio.serverMuted);
+  const micOff = Boolean(audio.muted || micLocked);
+
+  el.btnMute.classList.toggle('active-danger', micOff);
+  el.btnMute.classList.toggle('locked-muted', micLocked);
+  el.btnMute.setAttribute('aria-pressed', String(micOff));
+  el.iconMicOn.classList.toggle('hidden', micOff);
+  el.iconMicOff.classList.toggle('hidden', !micOff);
+  el.btnMute.title = audio.channelMuted
+    ? 'Microfone bloqueado nesta sala mutada'
+    : audio.serverMuted
+      ? 'Microfone mutado pelo administrador'
+      : prefs.muteShortcutLabel
+        ? `Ligar / Desligar microfone (${prefs.muteShortcutLabel})`
+        : 'Ligar / Desligar microfone';
 
   el.btnDeafen.classList.toggle('active-danger', audio.deafened);
   el.btnDeafen.setAttribute('aria-pressed', String(audio.deafened));
   el.iconHeadsetOn.classList.toggle('hidden', audio.deafened);
   el.iconHeadsetOff.classList.toggle('hidden', !audio.deafened);
 
-  el.selfSpeakingDot.classList.toggle('muted', audio.muted && !audio.deafened);
+  el.selfSpeakingDot.classList.toggle('muted', micOff && !audio.deafened);
   el.selfSpeakingDot.classList.toggle('deafened', audio.deafened);
   updateVoiceModeLabel();
 }
@@ -3137,15 +3613,25 @@ document.querySelectorAll('[data-telemetry-scope]').forEach((btn) => {
 });
 
 // Abas do Painel de Administração
-document.querySelectorAll('[data-admin-tab]').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    const tab = btn.dataset.adminTab;
-    document.querySelectorAll('[data-admin-tab]').forEach((b) => {
-      b.classList.toggle('active', b.dataset.adminTab === tab);
-    });
-    el.adminTabAccounts.classList.toggle('hidden', tab !== 'accounts');
-    el.adminTabBans.classList.toggle('hidden', tab !== 'bans');
+function selectAdminTab(tab) {
+  document.querySelectorAll('[data-admin-tab]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.adminTab === tab);
   });
+  el.adminTabAccounts.classList.toggle('hidden', tab !== 'accounts');
+  el.adminTabBans.classList.toggle('hidden', tab !== 'bans');
+  el.adminTabServers?.classList.toggle('hidden', tab !== 'servers-db');
+  if (tab === 'servers-db' && state.isGlobalAdmin) {
+    sendWs({ type: 'admin-action', action: 'list-all-servers' });
+  }
+}
+
+document.querySelectorAll('[data-admin-tab]').forEach((btn) => {
+  btn.addEventListener('click', () => selectAdminTab(btn.dataset.adminTab));
+});
+
+el.inputServerDbSearch?.addEventListener('input', () => {
+  state.serverDbSearch = el.inputServerDbSearch.value;
+  renderAllServersList();
 });
 
 el.inputServerUrl.addEventListener('change', refreshSavedSessionBanner);
@@ -3261,25 +3747,57 @@ el.formConnect.addEventListener('submit', async (e) => {
   }
 });
 
+function openAdminPanel(mode) {
+  state.adminModalMode = mode === 'app' && state.isGlobalAdmin ? 'app' : 'group';
+  syncActiveServerInviteUi();
+  if (state.role === 'admin') {
+    sendWs({ type: 'admin-action', action: 'list-accounts' });
+    sendWs({ type: 'admin-action', action: 'list-bans' });
+  }
+  if (state.adminModalMode === 'app' && state.isGlobalAdmin) {
+    sendWs({ type: 'admin-action', action: 'list-all-servers' });
+    selectAdminTab(state.activeServerId === 'main' ? 'accounts' : 'servers-db');
+  } else {
+    selectAdminTab('accounts');
+  }
+  openModal('modal-bans');
+}
+
 el.btnAdmin.addEventListener('click', () => {
   if (!state.connected) {
     showToast('Conecte-se primeiro ao servidor.', true);
     return;
   }
-  if (state.role === 'admin') {
-    sendWs({ type: 'admin-action', action: 'list-accounts' });
-    sendWs({ type: 'admin-action', action: 'list-bans' });
-    openModal('modal-bans');
-    return;
-  }
-  if (state.role === 'mod') {
-    showToast('Você é Moderador: arraste usuários comuns ou use o botão direito.');
+  if (state.isGlobalAdmin) {
+    openAdminPanel('app');
     return;
   }
   el.inputAdminToken.value = '';
   el.adminError.classList.add('hidden');
   openModal('modal-admin');
   el.inputAdminToken.focus();
+});
+
+el.btnGroupAdmin?.addEventListener('click', () => {
+  if (!state.connected || state.role !== 'admin') return;
+  openAdminPanel('group');
+});
+
+el.btnGroupRename?.addEventListener('click', () => {
+  if (!state.connected || state.role !== 'admin' || !state.activeServer) return;
+  state.renamingServerId = state.activeServer.id;
+  el.inputRenameServerName.value = state.activeServer.name;
+  openModal('modal-rename-server');
+  el.inputRenameServerName.focus();
+});
+
+el.btnGroupDelete?.addEventListener('click', () => {
+  const srv = state.activeServer;
+  if (!state.connected || !srv || srv.isMain) return;
+  if (!srv.isOwner && !state.isGlobalAdmin) return;
+  if (window.confirm(`Tem certeza que deseja excluir o grupo "${srv.name}"? Ele sumirá imediatamente para todos os membros.`)) {
+    sendWs({ type: 'delete-server', serverId: srv.id });
+  }
 });
 
 el.sliderMasterVol.addEventListener('input', () => {
@@ -3467,6 +3985,10 @@ function openNewChannelModal(preselectedCategoryId = '') {
     el.channelPermanentField.classList.toggle('hidden', !canManage);
     el.checkChannelPermanent.checked = canManage;
   }
+  if (el.channelMutedField && el.checkChannelMuted) {
+    el.channelMutedField.classList.toggle('hidden', !canManage);
+    el.checkChannelMuted.checked = false;
+  }
   if (el.newChannelModalTitle) {
     el.newChannelModalTitle.textContent = canManage ? 'Criar Sala' : 'Criar Sala Temporária';
   }
@@ -3593,12 +4115,79 @@ el.formNewCategory?.addEventListener('submit', (e) => {
   closeModal('modal-new-category');
 });
 
+function openEditChannelModal(channel) {
+  if (!state.connected || !hasPerm('manageChannels') || !channel || channel.isCategory) {
+    showToast('Você não tem permissão para editar esta sala.', true);
+    return;
+  }
+  state.editingChannelId = channel.id;
+  el.editChannelName.value = channel.name || '';
+  el.editChannelDesc.value = channel.description || '';
+  el.editChannelPass.value = '';
+  if (el.checkEditChannelClearPass) el.checkEditChannelClearPass.checked = false;
+  el.editChannelClearPassField?.classList.toggle('hidden', !channel.hasPassword);
+  if (el.checkEditChannelMuted) el.checkEditChannelMuted.checked = Boolean(channel.mutedRoom);
+
+  const categories = (state.serverState.channels || []).filter((c) => c.isCategory);
+  if (el.editChannelCategory) {
+    el.editChannelCategory.replaceChildren();
+    const rootOpt = document.createElement('option');
+    rootOpt.value = '';
+    rootOpt.textContent = 'Sem categoria (raiz)';
+    el.editChannelCategory.appendChild(rootOpt);
+    for (const cat of categories) {
+      const opt = document.createElement('option');
+      opt.value = cat.id;
+      opt.textContent = cat.name;
+      el.editChannelCategory.appendChild(opt);
+    }
+    el.editChannelCategory.value = channel.parentId || '';
+    el.editChannelCategoryField?.classList.toggle(
+      'hidden',
+      categories.length === 0 || channel.id === 'lobby'
+    );
+  }
+
+  openModal('modal-edit-channel');
+  el.editChannelName.focus();
+}
+
+el.formEditChannel?.addEventListener('submit', (e) => {
+  e.preventDefault();
+  const targetChannelId = state.editingChannelId;
+  const name = el.editChannelName.value.trim();
+  if (!targetChannelId || !name) return;
+
+  const payload = {
+    type: 'admin-action',
+    action: 'edit-channel',
+    targetChannelId,
+    name,
+    description: el.editChannelDesc.value.trim(),
+    mutedRoom: Boolean(el.checkEditChannelMuted?.checked),
+    clearPassword: Boolean(el.checkEditChannelClearPass?.checked)
+  };
+  if (el.editChannelPass.value.trim() && !payload.clearPassword) {
+    payload.password = el.editChannelPass.value;
+  }
+  if (!el.editChannelCategoryField?.classList.contains('hidden')) {
+    payload.parentId = el.editChannelCategory.value || '';
+  }
+
+  sendWs(payload);
+  state.editingChannelId = null;
+  closeModal('modal-edit-channel');
+  showToast('Configurações da sala atualizadas!');
+});
+
 el.formNewChannel.addEventListener('submit', (e) => {
   e.preventDefault();
   const name = el.inputChannelName.value.trim();
   if (!name) return;
 
-  const permanent = hasPerm('manageChannels') && Boolean(el.checkChannelPermanent?.checked);
+  const canManage = hasPerm('manageChannels');
+  const permanent = canManage && Boolean(el.checkChannelPermanent?.checked);
+  const mutedRoom = canManage && Boolean(el.checkChannelMuted?.checked);
   const parentId = el.selectChannelCategory?.value || '';
 
   sendWs({
@@ -3608,6 +4197,7 @@ el.formNewChannel.addEventListener('submit', (e) => {
     password: el.inputChannelPass.value,
     parentId: parentId || null,
     permanent,
+    mutedRoom,
     autoJoin: !permanent
   });
   closeModal('modal-new-channel');
@@ -3743,7 +4333,7 @@ el.chatForm.addEventListener('submit', (e) => {
   el.chatInput.value = '';
 });
 
-el.btnCopyLink.addEventListener('click', async () => {
+el.btnCopyLink?.addEventListener('click', async () => {
   const shareUrl = getChannelShareUrl(state.currentChannelId);
   const ch = findChannelById(state.currentChannelId);
   try {
@@ -3983,9 +4573,11 @@ window.addEventListener('keydown', (e) => {
     closeContextMenu();
     [
       'modal-new-channel',
+      'modal-edit-channel',
       'modal-new-category',
       'modal-servers',
       'modal-rename-server',
+      'modal-invite-expired',
       'modal-media-viewer',
       'modal-password',
       'modal-settings',

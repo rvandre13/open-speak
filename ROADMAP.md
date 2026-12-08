@@ -8,6 +8,13 @@
 
 ---
 
+## Concluído (`v2.1.0`)
+- [x] **Segunda barra exclusiva do grupo atual** (nome do grupo, status Conectado, online no grupo, `🔗 Copiar link`, `⚙ Admin do Grupo`, `Renomear` e `Excluir Grupo`), deixando a barra superior limpa e dedicada ao app e ao **ADMIN APP**.
+- [x] **Exclusão de servidor em tempo real para TODOS os membros** (remove da barra lateral até de quem estava em outro grupo) + **janela de aviso de Link de Convite Expirado** tanto no `/join` quanto dentro do app.
+- [x] **Acesso exclusivo do Dono do App ao BD de grupos da comunidade (`Servidores (BD)`)** para listar, entrar ou excluir qualquer servidor, separado do painel de **Líderes (Admin/Moderador + Permissões)** de cada grupo.
+- [x] **Drag & Drop completo para reorganizar categorias e salas** (reordenar categorias, reordenar salas, arrastar salas para dentro/fora de categorias com persistência automática no PostgreSQL).
+- [x] **Editar configurações de sala + modo Sala Mutada (`MUTADA`)** onde usuários podem permanecer conectados mas o microfone fica bloqueado de habilitar + **possibilidade de apagar o Lobby** em servidores novos criados pela comunidade.
+
 ## Concluído (`v2.0.0`)
 - [x] **Servidores Individuais estilo Discord:** barra lateral de servidores, qualquer usuário pode criar seu próprio servidor, montar categorias/salas/cargos/permissões/banimentos isolados e compartilhar link de convite exclusivo (`/join?convite=...` e `openspeak://`).
 - [x] **Configurações Gerais com abas (`Áudio e Atalhos` + `Telemetria`)** e **barra discreta de telemetria no rodapé** com **Ping de Voz (P2P)**, **CPU (%)** e **Memória RAM** (leitura nativa Win32 no Desktop).

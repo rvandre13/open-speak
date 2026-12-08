@@ -385,6 +385,70 @@ html, body {
   gap: 12px;
 }
 
+/* Segunda Barra: Exclusiva do Grupo Atual */
+.group-bar {
+  min-height: 40px;
+  padding: 5px 16px;
+  background: #0d1420;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.group-bar-left,
+.group-bar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.group-bar-icon {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  background: linear-gradient(135deg, #2563eb, #38bdf8);
+  color: #ffffff;
+  font-size: 10.5px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.group-bar-name {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text);
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.btn-group-admin {
+  background: rgba(56, 189, 248, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.42);
+  color: #7dd3fc;
+  border-radius: 7px;
+  padding: 5px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.btn-group-admin:hover {
+  background: rgba(56, 189, 248, 0.24);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+
 .workspace {
   flex: 1;
   min-height: 0;
@@ -1658,6 +1722,51 @@ input:disabled {
   font-style: italic;
 }
 
+/* Indicadores visuais de Drag & Drop para categorias e salas */
+.channel-row.draggable-channel,
+.category-header.draggable-category {
+  cursor: grab;
+}
+
+.channel-row.dragging-ch,
+.category-group.dragging-ch {
+  opacity: 0.45;
+}
+
+.channel-node.drop-before > .channel-row,
+.category-group.drop-before > .category-header {
+  box-shadow: 0 -2px 0 0 var(--accent);
+}
+
+.channel-node.drop-after > .channel-row,
+.category-group.drop-after > .category-header {
+  box-shadow: 0 2px 0 0 var(--accent);
+}
+
+.category-header.drop-into {
+  background: rgba(56, 189, 248, 0.18) !important;
+  outline: 1px dashed var(--accent);
+  color: var(--text);
+}
+
+.root-drop-zone {
+  margin-top: 8px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: 1px dashed rgba(56, 189, 248, 0.45);
+  background: rgba(56, 189, 248, 0.08);
+  color: #7dd3fc;
+  font-size: 11px;
+  text-align: center;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.root-drop-zone.drop-into {
+  background: rgba(56, 189, 248, 0.22);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+
 /* Menu de contexto: lista de salas para mover */
 .ctx-move-list {
   max-height: 148px;
@@ -1835,6 +1944,24 @@ input:disabled {
   opacity: 0.5;
   font-size: 10.5px;
   white-space: nowrap;
+}
+
+.channel-muted-tag {
+  font-size: 9.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(239, 68, 68, 0.18);
+  color: #fca5a5;
+  border: 1px solid rgba(239, 68, 68, 0.32);
+}
+
+.btn-dock.locked-muted {
+  cursor: not-allowed;
+  opacity: 0.85;
+  box-shadow: inset 0 0 0 1px rgba(239, 68, 68, 0.45);
 }
 
 /* Responsivo */

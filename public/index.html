@@ -9,31 +9,44 @@
 </head>
 <body>
   <div id="app" class="app-shell">
-    <!-- Barra Superior -->
+    <!-- Barra Superior Global do Aplicativo -->
     <header class="topbar">
       <div class="topbar-brand">
         <img src="/assets/logo.png" class="brand-logo-img" alt="Open Speak" width="30" height="30" />
         <span class="brand-title">Open Speak</span>
-        <span class="brand-divider">•</span>
-        <span id="server-name" class="server-name">Desconectado</span>
-        <button id="btn-copy-server-invite" class="btn-ghost btn-sm hidden" title="Copiar link de convite deste servidor">🔗 Convite</button>
       </div>
 
       <div class="topbar-status">
-        <span id="connection-pill" class="status-pill offline">
-          <span class="dot"></span>
-          <span id="connection-text">Offline</span>
-        </span>
-        <span id="online-count" class="mono-badge" title="Jogadores online">0 online</span>
         <button id="btn-reset-audio" class="btn-ghost btn-sm" title="Reconectar áudio e microfone sem sair da sala">↻ Áudio</button>
         <button id="btn-top-update" class="btn-ghost btn-sm hidden" title="Verificar e instalar atualizações do Open Speak">⬇ Atualizar</button>
-        <button id="btn-admin" class="btn-ghost btn-sm" title="Painel de Administração / Ativar Admin">Admin</button>
+        <button id="btn-admin" class="btn-ghost btn-sm" title="Painel de Administração do Aplicativo (Dono do App)">Admin</button>
         <button id="btn-account" class="account-pill hidden" title="Minha conta e sair (Logout)">
           <span id="account-avatar" class="avatar-circle sm">?</span>
           <span id="account-label">Conta</span>
         </button>
       </div>
     </header>
+
+    <!-- Segunda Barra: Exclusiva do Grupo / Servidor Atual -->
+    <div id="group-bar" class="group-bar" aria-label="Informações e controles do grupo atual">
+      <div class="group-bar-left">
+        <span id="group-bar-icon" class="group-bar-icon">OS</span>
+        <strong id="server-name" class="group-bar-name">Desconectado</strong>
+        <span id="connection-pill" class="status-pill offline">
+          <span class="dot"></span>
+          <span id="connection-text">Offline</span>
+        </span>
+        <span id="online-count" class="mono-badge" title="Jogadores online neste grupo">0 online</span>
+      </div>
+
+      <div class="group-bar-actions">
+        <button id="btn-copy-server-invite" class="btn-secondary btn-sm hidden" title="Copiar link de convite deste grupo">🔗 Copiar link</button>
+        <span id="group-mod-pill" class="mod-badge hidden" title="Você é Moderador neste grupo">MOD DO GRUPO</span>
+        <button id="btn-group-admin" class="btn-group-admin btn-sm hidden" title="Gerenciar líderes, permissões de moderadores e banimentos deste grupo">⚙ Admin do Grupo</button>
+        <button id="btn-group-rename" class="btn-ghost btn-sm hidden" title="Renomear este grupo">Renomear</button>
+        <button id="btn-group-delete" class="btn-danger-sm hidden" title="Excluir este grupo permanentemente">Excluir Grupo</button>
+      </div>
+    </div>
 
     <!-- Aviso de Microfone / Modo Ouvinte -->
     <div id="audio-banner" class="audio-banner hidden" role="status">
@@ -147,7 +160,6 @@
           </div>
           <div class="chat-header-actions">
             <span id="active-channel-peers" class="mono-badge">0 na sala</span>
-            <button id="btn-copy-link" class="btn-sm btn-secondary" title="Copiar endereço do servidor">Copiar link</button>
           </div>
         </div>
 
@@ -193,7 +205,7 @@
         <span id="telemetry-cpu" class="telemetry-item" title="Uso de CPU do sistema">CPU: --%</span>
         <span id="telemetry-ram" class="telemetry-item" title="Uso de Memória RAM">RAM: --</span>
       </div>
-      <span class="telemetry-brand">Open Speak v2.0.1</span>
+      <span class="telemetry-brand">Open Speak v2.1.0</span>
     </footer>
   </div>
 
@@ -314,10 +326,57 @@
           <input id="check-channel-permanent" type="checkbox" checked />
           <span>Sala permanente (fica salva no servidor mesmo vazia)</span>
         </label>
+        <label id="channel-muted-field" class="checkbox-row hidden">
+          <input id="check-channel-muted" type="checkbox" />
+          <span>Sala mutada (bloqueia o microfone de quem estiver nela)</span>
+        </label>
         <p id="new-channel-hint" class="hint-text">Salas temporárias são removidas automaticamente quando ficam vazias.</p>
         <div class="modal-actions">
           <button type="button" class="btn-secondary" data-close-modal="modal-new-channel">Cancelar</button>
           <button type="submit" class="btn-primary">Criar Sala</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal: Editar Configurações da Sala -->
+  <div id="modal-edit-channel" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Configurações da Sala</h3>
+        <button class="btn-close" data-close-modal="modal-edit-channel" aria-label="Fechar">&times;</button>
+      </div>
+      <form id="form-edit-channel" class="form-stack">
+        <label class="field">
+          <span>Nome da sala</span>
+          <input id="edit-channel-name" type="text" maxlength="32" required />
+        </label>
+        <label id="edit-channel-category-field" class="field hidden">
+          <span>Categoria (pasta na árvore)</span>
+          <select id="edit-channel-category">
+            <option value="">Sem categoria (raiz)</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Descrição</span>
+          <input id="edit-channel-desc" type="text" maxlength="80" placeholder="Descrição da sala (opcional)" />
+        </label>
+        <label class="field">
+          <span>Nova senha (opcional)</span>
+          <input id="edit-channel-pass" type="password" maxlength="32" placeholder="Deixe vazio para manter a senha atual" />
+        </label>
+        <label id="edit-channel-clear-pass-field" class="checkbox-row hidden">
+          <input id="check-edit-channel-clear-pass" type="checkbox" />
+          <span>Remover senha desta sala</span>
+        </label>
+        <label class="checkbox-row">
+          <input id="check-edit-channel-muted" type="checkbox" />
+          <span>Sala mutada (microfone bloqueado de habilitar enquanto estiver nesta sala)</span>
+        </label>
+        <p class="hint-text">Em uma sala mutada, os usuários podem ficar conectados e ouvir, mas não conseguem ativar o microfone.</p>
+        <div class="modal-actions">
+          <button type="button" class="btn-secondary" data-close-modal="modal-edit-channel">Cancelar</button>
+          <button type="submit" class="btn-primary">Salvar alterações</button>
         </div>
       </form>
     </div>
@@ -405,6 +464,25 @@
           <button type="submit" class="btn-primary">Salvar</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- Modal: Aviso de Link de Convite Expirado -->
+  <div id="modal-invite-expired" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Link de Convite Expirado</h3>
+        <button class="btn-close" data-close-modal="modal-invite-expired" aria-label="Fechar">&times;</button>
+      </div>
+      <div class="form-stack">
+        <p id="invite-expired-message" class="muted-text" style="font-size: 13.5px; line-height: 1.5;">
+          Este link de convite expirou, foi renovado ou o servidor foi excluído pelo dono.
+        </p>
+        <p class="hint-text">Peça um novo link de convite atualizado ao administrador do servidor.</p>
+        <div class="modal-actions">
+          <button type="button" class="btn-primary" data-close-modal="modal-invite-expired">Entendi</button>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -694,7 +772,7 @@
           </div>
           <div class="row-between">
             <span class="muted-text">Versão</span>
-            <span class="mono-badge">v2.0.1</span>
+            <span class="mono-badge">v2.1.0</span>
           </div>
         </div>
 
@@ -719,20 +797,21 @@
     </div>
   </div>
 
-  <!-- Modal: Painel de Administração (Banco de Dados: Contas/Cargos + Banimentos) -->
+  <!-- Modal: Painel de Administração (Líderes do Servidor + BD Exclusivo do Dono do App) -->
   <div id="modal-bans" class="modal-backdrop hidden">
     <div class="modal-card modal-wide">
       <div class="modal-header">
         <div class="row-gap">
-          <h3>Painel de Administração</h3>
-          <span id="db-storage-badge" class="mono-badge">Banco: Local</span>
+          <h3 id="admin-panel-title">Painel de Administração</h3>
+          <span id="db-storage-badge" class="mono-badge hidden">Banco: Local</span>
         </div>
         <button class="btn-close" data-close-modal="modal-bans" aria-label="Fechar">&times;</button>
       </div>
       <div class="form-stack">
-        <div class="segmented-control">
-          <button type="button" class="seg-btn active" data-admin-tab="accounts">Contas no Banco</button>
+        <div id="admin-tabs-bar" class="segmented-control">
+          <button type="button" id="btn-admin-tab-accounts" class="seg-btn active" data-admin-tab="accounts">Membros &amp; Líderes</button>
           <button type="button" class="seg-btn" data-admin-tab="bans">Banimentos (IP)</button>
+          <button type="button" id="btn-admin-tab-servers" class="seg-btn hidden" data-admin-tab="servers-db">Servidores (BD)</button>
         </div>
 
         <div id="admin-tab-accounts" class="form-stack">
@@ -747,8 +826,8 @@
             </div>
           </div>
 
-          <form id="form-admin-create-account" class="panel-box form-stack">
-            <strong style="font-size: 12.5px;">Criar nova conta direto no banco de dados</strong>
+          <form id="form-admin-create-account" class="panel-box form-stack hidden">
+            <strong style="font-size: 12.5px;">Criar nova conta direto no banco de dados (Dono do App)</strong>
             <div class="admin-create-grid">
               <input id="admin-new-username" type="text" minlength="3" maxlength="24" placeholder="Usuário" required />
               <input id="admin-new-password" type="password" minlength="4" maxlength="64" placeholder="Senha" required />
@@ -761,7 +840,7 @@
             </div>
           </form>
 
-          <input id="input-account-search" type="text" placeholder="Filtrar contas cadastradas..." />
+          <input id="input-account-search" type="text" placeholder="Filtrar membros / líderes..." />
           <div id="accounts-list" class="bans-list"></div>
         </div>
 
@@ -770,6 +849,14 @@
             Dica: <strong>arraste usuários</strong> entre canais para movê-los ou clique com o <strong>botão direito</strong> em qualquer usuário/sala para abrir as opções.
           </p>
           <div id="bans-list" class="bans-list"></div>
+        </div>
+
+        <div id="admin-tab-servers" class="form-stack hidden">
+          <p class="hint-text">
+            Acesso exclusivo do <strong>Administrador Dono do App</strong>: visualize, entre ou exclua qualquer servidor criado pela comunidade no banco de dados.
+          </p>
+          <input id="input-server-db-search" type="text" placeholder="Filtrar servidores por nome ou dono..." />
+          <div id="all-servers-list" class="bans-list"></div>
         </div>
 
         <div class="modal-actions">
@@ -785,6 +872,6 @@
   <!-- Toast de Notificação -->
   <div id="toast" class="toast hidden" role="status"></div>
 
-  <script type="module" src="/js/app.js?v=17"></script>
+  <script type="module" src="/js/app.js?v=18"></script>
 </body>
 </html>

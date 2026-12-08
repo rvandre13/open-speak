@@ -31,6 +31,7 @@ export class AudioEngine {
 
     this.muted = false;
     this.serverMuted = false;
+    this.channelMuted = false;
     this.deafened = false;
     this.masterVolume = 1.0; // 0..2
     this.mode = 'vad'; // 'vad' | 'ptt'
@@ -584,6 +585,11 @@ export class AudioEngine {
     this.updateGate(0);
   }
 
+  setChannelMuted(channelMuted) {
+    this.channelMuted = Boolean(channelMuted);
+    this.updateGate(0);
+  }
+
   setDeafened(deafened) {
     this.deafened = Boolean(deafened);
     if (this.masterOutputGain && this.ctx) {
@@ -619,7 +625,7 @@ export class AudioEngine {
     const next = Boolean(pressed);
     if (this.pttPressed === next) return;
     this.pttPressed = next;
-    if (this.mode === 'ptt' && !this.muted && !this.serverMuted && !this.deafened) {
+    if (this.mode === 'ptt' && !this.muted && !this.serverMuted && !this.channelMuted && !this.deafened) {
       this.playCue(next ? 'ptt-on' : 'ptt-off');
     }
     this.updateGate(0);
@@ -679,7 +685,7 @@ export class AudioEngine {
     const now = performance.now();
     let shouldTransmit = false;
 
-    if (this.micAvailable && !this.muted && !this.serverMuted && !this.deafened) {
+    if (this.micAvailable && !this.muted && !this.serverMuted && !this.channelMuted && !this.deafened) {
       if (this.mode === 'ptt') {
         shouldTransmit = this.pttPressed;
       } else {
