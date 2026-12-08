@@ -29,7 +29,8 @@
           <span class="dot"></span>
           <span id="connection-text">Offline</span>
         </span>
-        <span id="ping-badge" class="mono-badge" title="Latência até o servidor">-- ms</span>
+        <span id="voice-ping-badge" class="mono-badge voice-ping-badge hidden" title="Latência real da voz P2P (WebRTC) com quem está na sala">Voz: -- ms</span>
+        <span id="ping-badge" class="mono-badge" title="Ping do servidor de sinalização (chat e troca de salas — a voz vai direta P2P)">Srv: -- ms</span>
         <span id="online-count" class="mono-badge" title="Jogadores online">0 online</span>
         <button id="btn-reset-audio" class="btn-ghost btn-sm" title="Reconectar áudio e microfone sem sair da sala">↻ Áudio</button>
         <button id="btn-admin" class="btn-ghost btn-sm" title="Autenticar como Administrador">Admin</button>
@@ -424,6 +425,6 @@
   <!-- Toast de Notificação -->
   <div id="toast" class="toast hidden" role="status"></div>
 
-  <script type="module" src="/js/app.js?v=5"></script>
+  <script type="module" src="/js/app.js?v=6"></script>
 </body>
 </html>

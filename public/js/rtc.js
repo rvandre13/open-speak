@@ -54,14 +54,16 @@ function optimizeOpusSdp(sdp) {
 }
 
 export class RtcManager {
-  constructor({ iceServers = [], getLocalStream, sendSignal, onRemoteStream, onPeerRemoved, onPeerStateChange }) {
+  constructor({ iceServers = [], getLocalStream, sendSignal, onRemoteStream, onPeerRemoved, onPeerStateChange, onPeerStats }) {
     this.iceServers = iceServers;
     this.getLocalStream = getLocalStream;
     this.sendSignal = sendSignal;
     this.onRemoteStream = onRemoteStream || (() => {});
     this.onPeerRemoved = onPeerRemoved || (() => {});
     this.onPeerStateChange = onPeerStateChange || (() => {});
-    this.peers = new Map(); // peerId -> { pc, iceQueue, remoteStream, state }
+    this.onPeerStats = onPeerStats || (() => {});
+    this.peers = new Map(); // peerId -> { pc, iceQueue, remoteStream, state, rttMs, relayed }
+    this.statsTimer = null;
   }
 
   setIceServers(iceServers) {
@@ -85,6 +87,8 @@ export class RtcManager {
       iceQueue: [],
       remoteStream: null,
       state: 'connecting',
+      rttMs: null,
+      relayed: false,
       restartAttempts: 0,
       restartTimer: null
     };
@@ -136,7 +140,79 @@ export class RtcManager {
 
     this.peers.set(peerId, entry);
     this.onPeerStateChange(peerId, 'connecting');
+    this.ensureStatsLoop();
     return entry;
+  }
+
+  ensureStatsLoop() {
+    if (this.statsTimer) return;
+    this.statsTimer = setInterval(() => {
+      if (this.peers.size === 0) {
+        clearInterval(this.statsTimer);
+        this.statsTimer = null;
+        return;
+      }
+      this.pollPeerStats();
+    }, 2500);
+  }
+
+  async pollPeerStats() {
+    for (const [peerId, entry] of this.peers.entries()) {
+      if (!entry.pc || entry.pc.connectionState === 'closed') continue;
+      try {
+        const stats = await entry.pc.getStats();
+        let activePair = null;
+
+        stats.forEach((report) => {
+          if (report.type === 'transport' && report.selectedCandidatePairId) {
+            const pair = stats.get(report.selectedCandidatePairId);
+            if (pair) activePair = pair;
+          }
+        });
+
+        if (!activePair) {
+          stats.forEach((report) => {
+            if (
+              report.type === 'candidate-pair' &&
+              (report.nominated || report.state === 'succeeded') &&
+              typeof report.currentRoundTripTime === 'number'
+            ) {
+              activePair = report;
+            }
+          });
+        }
+
+        if (activePair && typeof activePair.currentRoundTripTime === 'number') {
+          const rttMs = Math.max(1, Math.round(activePair.currentRoundTripTime * 1000));
+          const localCand = activePair.localCandidateId ? stats.get(activePair.localCandidateId) : null;
+          const remoteCand = activePair.remoteCandidateId ? stats.get(activePair.remoteCandidateId) : null;
+          const relayed =
+            localCand?.candidateType === 'relay' || remoteCand?.candidateType === 'relay';
+
+          entry.rttMs = rttMs;
+          entry.relayed = relayed;
+          this.onPeerStats(peerId, { rttMs, relayed });
+        }
+      } catch {}
+    }
+  }
+
+  getPeerStats(peerId) {
+    const entry = this.peers.get(peerId);
+    if (!entry || entry.rttMs === null) return null;
+    return { rttMs: entry.rttMs, relayed: entry.relayed };
+  }
+
+  getAverageVoiceRtt() {
+    let sum = 0;
+    let count = 0;
+    for (const entry of this.peers.values()) {
+      if (typeof entry.rttMs === 'number') {
+        sum += entry.rttMs;
+        count++;
+      }
+    }
+    return count > 0 ? Math.round(sum / count) : null;
   }
 
   scheduleIceRestart(peerId, delayMs) {
@@ -308,6 +384,10 @@ export class RtcManager {
   }
 
   closeAll() {
+    if (this.statsTimer) {
+      clearInterval(this.statsTimer);
+      this.statsTimer = null;
+    }
     for (const peerId of Array.from(this.peers.keys())) {
       this.removePeer(peerId);
     }

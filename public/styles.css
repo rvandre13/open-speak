@@ -386,6 +386,40 @@ html, body {
   color: #fca5a5;
 }
 
+.peer-rtt-chip {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(34, 197, 94, 0.14);
+  color: #86efac;
+}
+
+.peer-rtt-chip.warn {
+  background: rgba(245, 158, 11, 0.16);
+  color: #fcd34d;
+}
+
+.peer-rtt-chip.high {
+  background: rgba(239, 68, 68, 0.16);
+  color: #fca5a5;
+}
+
+.voice-ping-badge.good {
+  color: #86efac;
+  border-color: rgba(34, 197, 94, 0.35);
+}
+
+.voice-ping-badge.warn {
+  color: #fcd34d;
+  border-color: rgba(245, 158, 11, 0.35);
+}
+
+.voice-ping-badge.high {
+  color: #fca5a5;
+  border-color: rgba(239, 68, 68, 0.35);
+}
+
 .bookmarks-box {
   display: flex;
   flex-direction: column;

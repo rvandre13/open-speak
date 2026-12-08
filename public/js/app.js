@@ -1,5 +1,5 @@
-import { AudioEngine } from './audio.js?v=5';
-import { RtcManager } from './rtc.js?v=5';
+import { AudioEngine } from './audio.js?v=6';
+import { RtcManager } from './rtc.js?v=6';
 
 const PREFS_KEY = 'openspeak_prefs_v1';
 const IS_TAURI = Boolean(
@@ -94,6 +94,7 @@ const el = {
   serverName: document.getElementById('server-name'),
   connectionPill: document.getElementById('connection-pill'),
   connectionText: document.getElementById('connection-text'),
+  voicePingBadge: document.getElementById('voice-ping-badge'),
   pingBadge: document.getElementById('ping-badge'),
   onlineCount: document.getElementById('online-count'),
   btnResetAudio: document.getElementById('btn-reset-audio'),
@@ -273,6 +274,7 @@ const rtc = new RtcManager({
   },
   onPeerRemoved: (peerId) => {
     audio.detachRemoteStream(peerId);
+    updateVoicePingSummary();
   },
   onPeerStateChange: (peerId, connState) => {
     const dot = document.querySelector(`[data-rtc-dot="${peerId}"]`);
@@ -280,8 +282,35 @@ const rtc = new RtcManager({
       dot.className = `rtc-dot ${connState === 'connected' ? 'connected' : connState === 'failed' ? 'failed' : ''}`;
       dot.title = `WebRTC: ${connState}`;
     }
+  },
+  onPeerStats: (peerId, stats) => {
+    const chip = document.querySelector(`[data-rtc-rtt="${peerId}"]`);
+    if (chip && stats) {
+      applyRttChip(chip, stats);
+    }
+    updateVoicePingSummary();
   }
 });
+
+function applyRttChip(chip, stats) {
+  const { rttMs, relayed } = stats;
+  chip.textContent = `${rttMs} ms`;
+  chip.className = `peer-rtt-chip${rttMs > 140 ? ' high' : rttMs > 65 ? ' warn' : ''}`;
+  chip.classList.remove('hidden');
+  chip.title = relayed
+    ? `Voz via TURN relay: ${rttMs} ms`
+    : `Voz P2P direta: ${rttMs} ms`;
+}
+
+function updateVoicePingSummary() {
+  const avg = rtc.getAverageVoiceRtt();
+  if (avg === null) {
+    el.voicePingBadge.classList.add('hidden');
+    return;
+  }
+  el.voicePingBadge.textContent = `Voz: ${avg} ms`;
+  el.voicePingBadge.className = `mono-badge voice-ping-badge ${avg > 140 ? 'high' : avg > 65 ? 'warn' : 'good'}`;
+}
 
 // Aplicar preferências iniciais no motor de áudio e UI
 function applyPrefsToAudioAndUi() {
@@ -676,7 +705,7 @@ function connectWebSocket() {
       case 'pong': {
         if (typeof msg.ts === 'number') {
           const rtt = Math.max(1, Math.round(performance.now() - msg.ts));
-          el.pingBadge.textContent = `${rtt} ms`;
+          el.pingBadge.textContent = `Srv: ${rtt} ms`;
         }
         break;
       }
@@ -704,7 +733,8 @@ function connectWebSocket() {
     state.connected = false;
     state.ws = null;
     rtc.closeAll();
-    el.pingBadge.textContent = '-- ms';
+    el.pingBadge.textContent = 'Srv: -- ms';
+    el.voicePingBadge.classList.add('hidden');
 
     if (state.intentionalDisconnect) {
       releaseTabLock();
@@ -1088,6 +1118,16 @@ function renderChannelTree() {
           }
 
           if (inMyChannel) {
+            const peerStats = rtc.getPeerStats(user.id);
+            const rttChip = document.createElement('span');
+            rttChip.dataset.rtcRtt = user.id;
+            if (peerStats) {
+              applyRttChip(rttChip, peerStats);
+            } else {
+              rttChip.className = 'peer-rtt-chip hidden';
+            }
+            badges.appendChild(rttChip);
+
             const rtcState = rtc.getPeerState(user.id) || 'connecting';
             const rtcDot = document.createElement('span');
             rtcDot.dataset.rtcDot = user.id;
