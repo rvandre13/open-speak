@@ -1,10 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use serde::Serialize;
+use std::sync::Mutex;
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Emitter, Manager, WindowEvent,
+    AppHandle, Emitter, Manager, State, WindowEvent,
 };
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use tauri_plugin_updater::UpdaterExt;
@@ -19,6 +20,14 @@ struct UpdateStatusPayload {
     status: String,
     version: String,
     message: String,
+}
+
+struct PendingDeepLink(Mutex<Option<String>>);
+
+fn extract_deep_link(args: &[String]) -> Option<String> {
+    args.iter()
+        .find(|arg| arg.to_lowercase().starts_with("openspeak://"))
+        .cloned()
 }
 
 fn map_js_code_to_shortcut(code: &str) -> String {
@@ -52,6 +61,14 @@ fn set_global_ptt_key(app: AppHandle, enabled: bool, key_code: String) -> Result
     .map_err(|e| format!("Falha ao registrar atalho global '{}': {}", shortcut, e))?;
 
     Ok(())
+}
+
+#[tauri::command]
+fn take_pending_deep_link(state: State<'_, PendingDeepLink>) -> Option<String> {
+    if let Ok(mut guard) = state.0.lock() {
+        return guard.take();
+    }
+    None
 }
 
 async fn run_auto_update(app: AppHandle, silent_when_latest: bool) -> Result<String, String> {
@@ -139,15 +156,32 @@ fn show_main_window(app: &AppHandle) {
 }
 
 fn main() {
+    let initial_args: Vec<String> = std::env::args().collect();
+    let initial_deep_link = extract_deep_link(&initial_args);
+
     tauri::Builder::default()
-        // Instância única: impede abrir o app duas vezes e reabre/foca a janela já aberta
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        .manage(PendingDeepLink(Mutex::new(initial_deep_link)))
+        // Instância única + deep-link openspeak:// quando o app já está aberto
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if let Some(url) = extract_deep_link(&args) {
+                if let Some(pending) = app.try_state::<PendingDeepLink>() {
+                    if let Ok(mut guard) = pending.0.lock() {
+                        *guard = Some(url.clone());
+                    }
+                }
+                let _ = app.emit("deep-link", url);
+            }
             show_main_window(app);
         }))
+        .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
-        .invoke_handler(tauri::generate_handler![set_global_ptt_key, check_for_updates])
+        .invoke_handler(tauri::generate_handler![
+            set_global_ptt_key,
+            check_for_updates,
+            take_pending_deep_link
+        ])
         .setup(|app| {
             let show_item = MenuItem::with_id(app, "show", "Abrir Open Speak", true, None::<&str>)?;
             let mute_item = MenuItem::with_id(app, "mute", "Mutar / Desmutar Microfone", true, None::<&str>)?;

@@ -131,6 +131,11 @@ test('Open Speak: cadastro, login, WASM, canais com senha, chat e sinalização 
   const logoRes = await fetch(`${url}/assets/logo.png`);
   assert.equal(logoRes.status, 200);
 
+  const joinRes = await fetch(`${url}/join?canal=squad-1`);
+  assert.equal(joinRes.status, 200);
+  const joinHtml = await joinRes.text();
+  assert.match(joinHtml, /openspeak:\/\/connect/);
+
   const wasmRes = await fetch(`${url}/vendor/rnnoise.wasm`);
   assert.equal(wasmRes.status, 200);
   assert.match(wasmRes.headers.get('content-type') || '', /application\/wasm/);

@@ -1,5 +1,5 @@
-import { AudioEngine } from './audio.js?v=8';
-import { RtcManager } from './rtc.js?v=8';
+import { AudioEngine } from './audio.js?v=9';
+import { RtcManager } from './rtc.js?v=9';
 
 const PREFS_KEY = 'openspeak_prefs_v1';
 const IS_TAURI = Boolean(
@@ -13,6 +13,7 @@ const DEFAULT_PREFS = {
   serverUrl: '',
   bookmarks: [],
   sessionsByServer: {},
+  credentialsByServer: {},
   mode: 'vad',
   vadThreshold: 14,
   pttCode: 'KeyV',
@@ -33,18 +34,19 @@ const DEFAULT_PREFS = {
 function loadPrefs() {
   try {
     const raw = localStorage.getItem(PREFS_KEY);
-    if (!raw) return { ...DEFAULT_PREFS, bookmarks: [], sessionsByServer: {} };
+    if (!raw) return { ...DEFAULT_PREFS, bookmarks: [], sessionsByServer: {}, credentialsByServer: {} };
     const parsed = JSON.parse(raw);
     return {
       ...DEFAULT_PREFS,
       ...parsed,
       bookmarks: Array.isArray(parsed.bookmarks) ? parsed.bookmarks : [],
       sessionsByServer: { ...(parsed.sessionsByServer || {}) },
+      credentialsByServer: { ...(parsed.credentialsByServer || {}) },
       volumesByNick: { ...(parsed.volumesByNick || {}) },
       lastNonZeroVolByNick: { ...(parsed.lastNonZeroVolByNick || {}) }
     };
   } catch {
-    return { ...DEFAULT_PREFS, bookmarks: [], sessionsByServer: {} };
+    return { ...DEFAULT_PREFS, bookmarks: [], sessionsByServer: {}, credentialsByServer: {} };
   }
 }
 
@@ -162,6 +164,7 @@ const el = {
   btnSaveBookmark: document.getElementById('btn-save-bookmark'),
   bookmarksSection: document.getElementById('bookmarks-section'),
   bookmarksList: document.getElementById('bookmarks-list'),
+  checkRememberLogin: document.getElementById('check-remember-login'),
   checkEnableMic: document.getElementById('check-enable-mic'),
   pttHintText: document.getElementById('ptt-hint-text'),
 
@@ -236,7 +239,7 @@ const el = {
 };
 
 const prefs = loadPrefs();
-const INITIAL_CHANNEL_ID = new URLSearchParams(window.location.search).get('canal') || null;
+let INITIAL_CHANNEL_ID = new URLSearchParams(window.location.search).get('canal') || null;
 
 const state = {
   ws: null,
@@ -585,7 +588,15 @@ function syncUrlChannel(channelId) {
 
 function getChannelShareUrl(channelId) {
   const base = state.serverOrigin || normalizeServerOrigin(el.inputServerUrl.value);
-  const url = new URL(base);
+  const url = new URL('/join', base);
+  if (channelId) url.searchParams.set('canal', channelId);
+  return url.toString();
+}
+
+function getProtocolInviteUrl(channelId) {
+  const base = state.serverOrigin || normalizeServerOrigin(el.inputServerUrl.value);
+  const url = new URL('openspeak://connect');
+  url.searchParams.set('server', base);
   if (channelId) url.searchParams.set('canal', channelId);
   return url.toString();
 }
@@ -1635,18 +1646,34 @@ function openChannelContextMenu(channel, x, y) {
   const btnLink = document.createElement('button');
   btnLink.type = 'button';
   btnLink.className = 'ctx-item';
-  btnLink.textContent = 'Copiar link direto da sala';
+  btnLink.textContent = 'Copiar convite (abre no App)';
   btnLink.addEventListener('click', async () => {
     const url = getChannelShareUrl(channel.id);
     try {
       await navigator.clipboard.writeText(url);
-      showToast(`Link de #${channel.name} copiado!`);
+      showToast(`Convite de #${channel.name} copiado!`);
     } catch {
       showToast(url);
     }
     closeContextMenu();
   });
   frag.appendChild(btnLink);
+
+  const btnProto = document.createElement('button');
+  btnProto.type = 'button';
+  btnProto.className = 'ctx-item';
+  btnProto.textContent = 'Copiar link openspeak://';
+  btnProto.addEventListener('click', async () => {
+    const url = getProtocolInviteUrl(channel.id);
+    try {
+      await navigator.clipboard.writeText(url);
+      showToast(`Link openspeak:// de #${channel.name} copiado!`);
+    } catch {
+      showToast(url);
+    }
+    closeContextMenu();
+  });
+  frag.appendChild(btnProto);
 
   const canDeleteChannel =
     (state.role === 'admin' && channel.id !== 'lobby') || (state.role === 'mod' && !channel.permanent);
@@ -2116,6 +2143,7 @@ el.btnForgetSession.addEventListener('click', () => {
   try {
     const origin = normalizeServerOrigin(el.inputServerUrl.value);
     delete prefs.sessionsByServer[origin];
+    delete prefs.credentialsByServer[origin];
     savePrefs(prefs);
   } catch {}
   refreshSavedSessionBanner();
@@ -2164,6 +2192,11 @@ el.formConnect.addEventListener('submit', async (e) => {
       return;
     }
 
+    if (el.checkRememberLogin?.checked) {
+      prefs.credentialsByServer[origin] = { username: data.user.username, password };
+    } else {
+      delete prefs.credentialsByServer[origin];
+    }
     el.inputPassword.value = '';
     el.inputRegisterAdminToken.value = '';
     await enterWithSession(origin, data.token, data.user.username, data.user.role);
@@ -2243,8 +2276,9 @@ el.btnCheckUpdates.addEventListener('click', () => {
 
 el.btnLogout.addEventListener('click', () => {
   closeModal('modal-profile');
-  if (state.serverOrigin && prefs.sessionsByServer[state.serverOrigin]) {
+  if (state.serverOrigin) {
     delete prefs.sessionsByServer[state.serverOrigin];
+    delete prefs.credentialsByServer[state.serverOrigin];
     savePrefs(prefs);
   }
   state.authToken = '';
@@ -2573,44 +2607,154 @@ function initTauriBridge() {
       showToast(payload.message, payload.status === 'error');
     }
   });
+  tauriEvent.listen('deep-link', (event) => {
+    if (typeof event.payload === 'string') {
+      handleDeepLinkUrl(event.payload);
+    }
+  });
   syncTauriGlobalPtt();
 }
 
-async function tryAutoLogin() {
+async function handleDeepLinkUrl(rawUrl) {
+  if (!rawUrl || !rawUrl.toLowerCase().startsWith('openspeak://')) return;
+  try {
+    const parsed = new URL(rawUrl);
+    const serverParam = parsed.searchParams.get('server') || '';
+    const canalParam = parsed.searchParams.get('canal') || '';
+
+    if (canalParam) {
+      INITIAL_CHANNEL_ID = canalParam;
+    }
+
+    if (serverParam) {
+      const targetOrigin = normalizeServerOrigin(serverParam);
+      el.inputServerUrl.value = targetOrigin;
+      prefs.serverUrl = targetOrigin;
+      savePrefs(prefs);
+
+      if (state.connected && state.serverOrigin === targetOrigin) {
+        if (canalParam) {
+          const ch = findChannelById(canalParam);
+          if (ch) handleChannelClick(ch);
+          else sendWs({ type: 'join-channel', channelId: canalParam });
+        }
+        return;
+      }
+
+      if (state.ws) {
+        state.intentionalDisconnect = true;
+        state.ws.close();
+      }
+      await tryAutoLogin(targetOrigin);
+    } else if (canalParam && state.connected) {
+      const ch = findChannelById(canalParam);
+      if (ch) handleChannelClick(ch);
+      else sendWs({ type: 'join-channel', channelId: canalParam });
+    }
+  } catch (err) {
+    console.warn('Deep-link inválido:', err);
+  }
+}
+
+async function fetchWithWakeRetry(url, options = {}, maxAttempts = 4) {
+  let lastRes = null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const res = await fetch(url, options);
+      lastRes = res;
+      if (res.status < 500) return res;
+    } catch {}
+    if (attempt < maxAttempts) {
+      setConnectionUi('connecting', 'Acordando servidor...');
+      await new Promise((r) => setTimeout(r, attempt * 2500));
+    }
+  }
+  return lastRes;
+}
+
+async function tryAutoLogin(explicitOrigin = null) {
   let origin;
   try {
-    origin = normalizeServerOrigin(el.inputServerUrl.value);
+    origin = explicitOrigin || normalizeServerOrigin(el.inputServerUrl.value);
   } catch {
     openModal('modal-connect');
     return;
   }
 
-  const saved = prefs.sessionsByServer?.[origin];
-  if (!saved?.token) {
+  const savedSession = prefs.sessionsByServer?.[origin];
+  const savedCreds = prefs.credentialsByServer?.[origin];
+
+  if (!savedSession?.token && !savedCreds?.username) {
+    refreshSavedSessionBanner();
     openModal('modal-connect');
     return;
   }
 
-  try {
-    const res = await fetch(`${origin}/api/auth/me`, {
-      headers: { Authorization: `Bearer ${saved.token}` }
-    });
-    const data = await res.json().catch(() => ({}));
-    if (res.ok && data.ok && data.user) {
-      await enterWithSession(origin, saved.token, data.user.username, data.user.role);
-      return;
-    }
-  } catch {}
+  setConnectionUi('connecting', 'Entrando...');
 
-  delete prefs.sessionsByServer[origin];
-  savePrefs(prefs);
+  // 1. Tenta entrar com o token de sessão salvo (com retry para acordar o Render Free)
+  if (savedSession?.token) {
+    const res = await fetchWithWakeRetry(`${origin}/api/auth/me`, {
+      headers: { Authorization: `Bearer ${savedSession.token}` }
+    });
+    if (res && res.ok) {
+      const data = await res.json().catch(() => ({}));
+      if (data.ok && data.user) {
+        await enterWithSession(origin, savedSession.token, data.user.username, data.user.role);
+        return;
+      }
+    }
+    if (res && res.status === 401) {
+      delete prefs.sessionsByServer[origin];
+      savePrefs(prefs);
+    }
+  }
+
+  // 2. Se o token expirou ou reiniciou, refaz login silencioso usando as credenciais salvas localmente
+  if (savedCreds?.username && savedCreds?.password) {
+    const res = await fetchWithWakeRetry(`${origin}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: savedCreds.username, password: savedCreds.password })
+    });
+    if (res && res.ok) {
+      const data = await res.json().catch(() => ({}));
+      if (data.ok && data.token && data.user) {
+        await enterWithSession(origin, data.token, data.user.username, data.user.role);
+        return;
+      }
+    }
+    if (res && res.status === 401) {
+      delete prefs.credentialsByServer[origin];
+      savePrefs(prefs);
+    }
+  }
+
+  setConnectionUi('offline', 'Offline');
   refreshSavedSessionBanner();
   openModal('modal-connect');
 }
 
+async function bootApp() {
+  applyPrefsToAudioAndUi();
+  syncVoiceButtons();
+  syncAdminButton();
+  initTauriBridge();
+
+  // Se o app desktop foi aberto via link openspeak://, processa o link direto
+  const tauriCore = window.__TAURI__?.core;
+  if (tauriCore?.invoke) {
+    try {
+      const pending = await tauriCore.invoke('take_pending_deep_link');
+      if (typeof pending === 'string' && pending.toLowerCase().startsWith('openspeak://')) {
+        await handleDeepLinkUrl(pending);
+        return;
+      }
+    } catch {}
+  }
+
+  await tryAutoLogin();
+}
+
 // Inicialização
-applyPrefsToAudioAndUi();
-syncVoiceButtons();
-syncAdminButton();
-initTauriBridge();
-tryAutoLogin();
+bootApp();

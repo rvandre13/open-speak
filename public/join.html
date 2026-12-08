@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Abrir no Open Speak</title>
+  <link rel="icon" type="image/png" href="/assets/favicon.png" />
+  <link rel="stylesheet" href="/styles.css" />
+  <style>
+    body {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      padding: 16px;
+    }
+    .join-card {
+      width: 100%;
+      max-width: 420px;
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 26px 22px;
+      text-align: center;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 14px;
+    }
+    .join-card h1 {
+      margin: 0;
+      font-size: 22px;
+    }
+    .join-actions {
+      width: 100%;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-top: 4px;
+    }
+    .join-link-small {
+      color: var(--accent);
+      font-size: 12.5px;
+      text-decoration: none;
+    }
+    .join-link-small:hover {
+      text-decoration: underline;
+    }
+  </style>
+</head>
+<body>
+  <div class="join-card">
+    <img src="/assets/logo.png" class="brand-logo-hero" alt="Open Speak" width="84" height="84" />
+    <div>
+      <h1>Open Speak</h1>
+      <p id="join-subtitle" class="muted-text" style="margin-top: 6px;">Abrindo o aplicativo desktop...</p>
+    </div>
+
+    <div id="join-channel-pill" class="mono-badge hidden"></div>
+
+    <div class="join-actions">
+      <a id="btn-open-desktop" class="btn-primary btn-full" style="text-decoration: none; text-align: center;">
+        Abrir no Open Speak Desktop
+      </a>
+      <a id="btn-open-web" class="btn-secondary btn-full" style="text-decoration: none; text-align: center;">
+        Entrar pelo Navegador
+      </a>
+    </div>
+
+    <a
+      class="join-link-small"
+      href="https://github.com/rvandre13/open-speak/releases/latest/download/Open-Speak-Installer.exe"
+    >
+      Ainda não tem o app? Baixar Instalador Windows (.exe)
+    </a>
+  </div>
+
+  <script>
+    const params = new URLSearchParams(window.location.search);
+    const canal = params.get('canal') || '';
+    const server = window.location.origin;
+
+    const deepLink = new URL('openspeak://connect');
+    deepLink.searchParams.set('server', server);
+    if (canal) deepLink.searchParams.set('canal', canal);
+
+    const webLink = canal ? `/?canal=${encodeURIComponent(canal)}` : '/';
+
+    document.getElementById('btn-open-desktop').href = deepLink.toString();
+    document.getElementById('btn-open-web').href = webLink;
+
+    if (canal) {
+      const pill = document.getElementById('join-channel-pill');
+      pill.textContent = `Sala: #${canal}`;
+      pill.classList.remove('hidden');
+    }
+
+    const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+    if (isMobile) {
+      // No celular redireciona direto para a versão web responsiva
+      window.location.replace(webLink);
+    } else {
+      // No PC tenta abrir automaticamente o Open Speak Desktop via protocolo openspeak://
+      window.location.href = deepLink.toString();
+      setTimeout(() => {
+        document.getElementById('join-subtitle').textContent =
+          'Se o aplicativo não abriu automaticamente, clique abaixo ou entre pelo navegador.';
+      }, 1800);
+    }
+  </script>
+</body>
+</html>

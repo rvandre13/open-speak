@@ -231,6 +231,7 @@ export function createOpenSpeakServer(overrides = {}) {
 
     let relativePath = decodeURIComponent(reqUrl.pathname);
     if (relativePath === '/') relativePath = '/index.html';
+    if (relativePath === '/join') relativePath = '/join.html';
 
     const resolvedPath = path.resolve(PUBLIC_DIR, `.${relativePath}`);
     if (!resolvedPath.startsWith(PUBLIC_DIR)) {

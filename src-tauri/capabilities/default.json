@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Permissões padrão do Open Speak Desktop (atalho global PTT, eventos, janela e auto-updater)",
+  "description": "Permissões padrão do Open Speak Desktop (atalho global PTT, deep-link, eventos, janela e auto-updater)",
   "windows": ["main"],
   "permissions": [
     "core:default",
@@ -10,6 +10,7 @@
     "global-shortcut:allow-register",
     "global-shortcut:allow-unregister",
     "global-shortcut:allow-unregister-all",
+    "deep-link:default",
     "updater:default",
     "process:default"
   ]

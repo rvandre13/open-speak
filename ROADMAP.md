@@ -1,7 +1,6 @@
 # Roadmap — Open Speak
 
 ## Próximas Melhorias (Fila)
-- [ ] **Login automático blindado com credenciais salvas localmente:** salvar localmente os dados de login no app Desktop (com proteção contra hibernação do Render / expiração de token — retenta conectar automaticamente sem apagar a sessão nem pedir login de novo ao abrir o app).
 - [ ] **Atalhos globais extras no Desktop:** atalhos globais para Mutar Mic, Deafen e Trocar de Sala dentro de jogos em tela cheia.
 - [ ] **Overlay minimalista in-game:** janelinha transparente opcional no canto da tela mostrando quem está falando.
 - [ ] **Qualidade Opus selecionável por sala** (`24` / `40` / `64 kbps`) + indicador de perda de pacotes (`%`).
@@ -10,7 +9,9 @@
 
 ---
 
-## Concluído (`v1.2.0`)
+## Concluído (`v1.3.0`)
+- [x] **Ícone oficial no instalador Windows (NSIS)** em Português + protocolo nativo **`openspeak://`** com página de convite `/join` (abre direto no App Desktop, igual ao TeamSpeak, com fallback para navegador/celular).
+- [x] **Login automático blindado com credenciais salvas localmente** + retry automático para acordar o Render Free sem pedir senha de novo.
 - [x] **Sistema de atualização automática (`tauri-plugin-updater`):** checa atualizações no GitHub Releases ao abrir o app, baixa, instala e reinicia automaticamente.
 - [x] **Banco de dados PostgreSQL (`DATABASE_URL`)** com fallback local + **Painel Admin completo** (criar contas, buscar, mudar cargos, redefinir senhas, remover contas e gerenciar banimentos persistidos).
 - [x] **Auto-login sem tela de login** + **Perfil da Conta** (avatar no topo, informações da conta, troca de senha e Logout funcional).
