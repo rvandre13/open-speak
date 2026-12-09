@@ -736,3 +736,58 @@ test('Open Speak v2.0: servidores individuais estilo Discord, convites, isolamen
   const lateWelcome = await lateVisitor.waitFor((m) => m.type === 'welcome');
   assert.equal(lateWelcome.expiredInvite, true);
 });
+
+test('Open Speak: salas padrão apagadas no servidor principal não retornam após reiniciar', async (t) => {
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const fs = await import('node:fs');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openspeak-persist-'));
+  const usersFile = path.join(tmpDir, 'users.json');
+
+  t.after(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  // 1ª execução: Admin exclui squad-1, squad-2 e afk
+  const app1 = createOpenSpeakServer({
+    port: 0,
+    host: '127.0.0.1',
+    adminToken: 'persist-admin',
+    usersFilePath: usersFile
+  });
+  const started1 = await app1.start();
+  const adminReg = await registerUser(started1.url, {
+    username: 'AdminPersist',
+    password: '1234',
+    adminToken: 'persist-admin'
+  });
+  const ws1 = await createClient(`ws://127.0.0.1:${started1.port}/ws`);
+  ws1.send({ type: 'hello', token: adminReg.token });
+  await ws1.waitFor((m) => m.type === 'welcome');
+
+  for (const chId of ['squad-1', 'squad-2', 'afk']) {
+    ws1.send({ type: 'admin-action', action: 'delete-channel', targetChannelId: chId });
+    await ws1.waitFor((m) => m.type === 'state' && !m.state.channels.some((c) => c.id === chId));
+  }
+  await ws1.close();
+  await app1.close();
+
+  // 2ª execução (simulando restart/deploy no Render): squad-1, squad-2 e afk NÃO devem voltar!
+  const app2 = createOpenSpeakServer({
+    port: 0,
+    host: '127.0.0.1',
+    adminToken: 'persist-admin',
+    usersFilePath: usersFile
+  });
+  t.after(async () => app2.close());
+  const started2 = await app2.start();
+  const ws2 = await createClient(`ws://127.0.0.1:${started2.port}/ws`);
+  t.after(async () => ws2.close());
+  ws2.send({ type: 'hello', token: adminReg.token });
+  const welcome2 = await ws2.waitFor((m) => m.type === 'welcome');
+  const ids = welcome2.state.channels.map((c) => c.id);
+  assert.equal(ids.includes('lobby'), true);
+  assert.equal(ids.includes('squad-1'), false);
+  assert.equal(ids.includes('squad-2'), false);
+  assert.equal(ids.includes('afk'), false);
+});

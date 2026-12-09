@@ -133,6 +133,18 @@ export class RoomManager {
   loadPersistedChannels(records = []) {
     if (!Array.isArray(records) || records.length === 0) return;
 
+    // Se o servidor principal ('main') já possui canais persistidos no banco,
+    // remove os canais padrão iniciais do config.json para que salas apagadas pelo Admin nunca voltem após reiniciar.
+    const mainRecords = records.filter((r) => r && (r.serverId || 'main') === 'main');
+    if (mainRecords.length > 0) {
+      const mainPersistedIds = new Set(mainRecords.map((r) => r.id));
+      for (const [chId, ch] of Array.from(this.channels.entries())) {
+        if ((ch.serverId || 'main') !== 'main') continue;
+        if (mainPersistedIds.has(chId) || chId === this.defaultChannelId) continue;
+        this.channels.delete(chId);
+      }
+    }
+
     // Primeiro carrega categorias, depois salas para garantir parentId válido
     const categories = records.filter((r) => r && r.isCategory);
     const rooms = records.filter((r) => r && !r.isCategory);
@@ -175,6 +187,16 @@ export class RoomManager {
           users: new Set(),
           messages: []
         });
+      }
+    }
+
+    // Atualiza defaultChannelId de 'main' caso 'lobby' não exista mais nos persistidos
+    if (!this.channels.has(this.defaultChannelId)) {
+      const firstMainRoom = Array.from(this.channels.values())
+        .filter((c) => (c.serverId || 'main') === 'main' && !c.isCategory)
+        .sort((a, b) => a.order - b.order || a.createdAt - b.createdAt)[0];
+      if (firstMainRoom) {
+        this.defaultChannelId = firstMainRoom.id;
       }
     }
   }

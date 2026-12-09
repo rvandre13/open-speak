@@ -1743,6 +1743,14 @@ export function createOpenSpeakServer(overrides = {}) {
             if (delRes.wasPermanent || delRes.wasCategory) {
               await userStore.deletePersistedChannel(targetChannelId);
             }
+            // Se era o servidor principal e ainda não havia canais salvos no BD, persiste os restantes para que o canal excluído nunca volte após reiniciar
+            if (sid === DEFAULT_SERVER_ID && userStore.listChannels(DEFAULT_SERVER_ID).length === 0) {
+              for (const rem of roomManager.channels.values()) {
+                if ((rem.serverId || DEFAULT_SERVER_ID) === DEFAULT_SERVER_ID && (rem.permanent || rem.isCategory)) {
+                  await userStore.saveChannel(rem);
+                }
+              }
+            }
             for (const child of delRes.detachedChildren || []) {
               if (child.permanent) {
                 await userStore.saveChannel(child);
