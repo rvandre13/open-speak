@@ -205,7 +205,7 @@
         <span id="telemetry-cpu" class="telemetry-item" title="Uso de CPU do sistema">CPU: --%</span>
         <span id="telemetry-ram" class="telemetry-item" title="Uso de Memória RAM">RAM: --</span>
       </div>
-      <span class="telemetry-brand">Open Speak v2.2.0</span>
+      <span class="telemetry-brand">Open Speak v2.3.0</span>
     </footer>
   </div>
 
@@ -481,6 +481,25 @@
         <p class="hint-text">Peça um novo link de convite atualizado ao administrador do servidor.</p>
         <div class="modal-actions">
           <button type="button" class="btn-primary" data-close-modal="modal-invite-expired">Entendi</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Aviso de Movido Automaticamente para a Sala AFK -->
+  <div id="modal-afk-moved" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Você foi movido para a sala AFK</h3>
+        <button class="btn-close" data-close-modal="modal-afk-moved" aria-label="Fechar">&times;</button>
+      </div>
+      <div class="form-stack">
+        <p id="afk-moved-message" class="muted-text" style="font-size: 13.5px; line-height: 1.5;">
+          Você ficou com o microfone ou áudio mutado por inatividade e foi movido automaticamente para a sala AFK.
+        </p>
+        <p class="hint-text">Seu microfone e áudio permanecem bloqueados enquanto você estiver na sala AFK. Clique em outra sala quando voltar.</p>
+        <div class="modal-actions">
+          <button type="button" class="btn-primary" data-close-modal="modal-afk-moved">Fechar</button>
         </div>
       </div>
     </div>
@@ -772,7 +791,7 @@
           </div>
           <div class="row-between">
             <span class="muted-text">Versão</span>
-            <span class="mono-badge">v2.2.0</span>
+            <span class="mono-badge">v2.3.0</span>
           </div>
         </div>
 
@@ -811,6 +830,7 @@
         <div id="admin-tabs-bar" class="segmented-control">
           <button type="button" id="btn-admin-tab-accounts" class="seg-btn active" data-admin-tab="accounts">Membros &amp; Cargos</button>
           <button type="button" id="btn-admin-tab-roles" class="seg-btn" data-admin-tab="roles">Permissões</button>
+          <button type="button" id="btn-admin-tab-settings" class="seg-btn" data-admin-tab="settings">Configurações</button>
           <button type="button" class="seg-btn" data-admin-tab="bans">Banimentos (IP)</button>
           <button type="button" id="btn-admin-tab-servers" class="seg-btn hidden" data-admin-tab="servers-db">Servidores (BD)</button>
         </div>
@@ -867,6 +887,33 @@
           <div id="roles-list" class="roles-list"></div>
         </div>
 
+        <div id="admin-tab-settings" class="form-stack hidden">
+          <form id="form-server-afk-settings" class="panel-box form-stack">
+            <strong style="font-size: 13px;">Sala AFK Automática</strong>
+            <label class="checkbox-row">
+              <input id="check-server-afk-enabled" type="checkbox" />
+              <span>Ativar sala AFK automática neste grupo (cria a sala AFK automaticamente)</span>
+            </label>
+
+            <label id="server-afk-minutes-field" class="field">
+              <span>Mover automaticamente após quantos minutos mutado?</span>
+              <div class="row-gap">
+                <input id="input-server-afk-minutes" type="number" min="1" max="240" value="10" style="max-width: 110px;" required />
+                <span class="muted-text">minutos com microfone ou áudio mutado</span>
+              </div>
+            </label>
+
+            <p class="hint-text">
+              Quando ativa, a sala <strong>AFK</strong> é criada automaticamente com <strong>microfone e áudio bloqueados</strong> (não é possível desmutar lá dentro). Você pode arrastar a sala AFK para dentro de qualquer categoria. Criar outra sala com o nome "AFK" manualmente fica bloqueado.
+            </p>
+
+            <div class="row-between">
+              <span class="hint-text">Desmarcar a opção remove automaticamente a sala AFK.</span>
+              <button type="submit" class="btn-primary btn-sm">Salvar configurações</button>
+            </div>
+          </form>
+        </div>
+
         <div id="admin-tab-bans" class="form-stack hidden">
           <p class="hint-text">
             Dica: <strong>arraste usuários</strong> entre canais para movê-los ou clique com o <strong>botão direito</strong> em qualquer usuário/sala para abrir as opções.
@@ -895,6 +942,6 @@
   <!-- Toast de Notificação -->
   <div id="toast" class="toast hidden" role="status"></div>
 
-  <script type="module" src="/js/app.js?v=19"></script>
+  <script type="module" src="/js/app.js?v=20"></script>
 </body>
 </html>

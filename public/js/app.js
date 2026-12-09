@@ -1,5 +1,5 @@
-import { AudioEngine } from './audio.js?v=19';
-import { RtcManager } from './rtc.js?v=19';
+import { AudioEngine } from './audio.js?v=20';
+import { RtcManager } from './rtc.js?v=20';
 
 const PREFS_KEY = 'openspeak_prefs_v1';
 const AUDIO_MIGRATION_VERSION = 3;
@@ -380,6 +380,9 @@ const el = {
   modalInviteExpired: document.getElementById('modal-invite-expired'),
   inviteExpiredMessage: document.getElementById('invite-expired-message'),
 
+  modalAfkMoved: document.getElementById('modal-afk-moved'),
+  afkMovedMessage: document.getElementById('afk-moved-message'),
+
   modalMediaViewer: document.getElementById('modal-media-viewer'),
   mediaViewerImg: document.getElementById('media-viewer-img'),
   mediaViewerCaption: document.getElementById('media-viewer-caption'),
@@ -455,11 +458,17 @@ const el = {
   adminTabsBar: document.getElementById('admin-tabs-bar'),
   btnAdminTabAccounts: document.getElementById('btn-admin-tab-accounts'),
   btnAdminTabRoles: document.getElementById('btn-admin-tab-roles'),
+  btnAdminTabSettings: document.getElementById('btn-admin-tab-settings'),
   btnAdminTabServers: document.getElementById('btn-admin-tab-servers'),
   adminTabAccounts: document.getElementById('admin-tab-accounts'),
   adminTabRoles: document.getElementById('admin-tab-roles'),
+  adminTabSettings: document.getElementById('admin-tab-settings'),
   adminTabBans: document.getElementById('admin-tab-bans'),
   adminTabServers: document.getElementById('admin-tab-servers'),
+  formServerAfkSettings: document.getElementById('form-server-afk-settings'),
+  checkServerAfkEnabled: document.getElementById('check-server-afk-enabled'),
+  serverAfkMinutesField: document.getElementById('server-afk-minutes-field'),
+  inputServerAfkMinutes: document.getElementById('input-server-afk-minutes'),
   formCreateRole: document.getElementById('form-create-role'),
   inputNewRoleName: document.getElementById('input-new-role-name'),
   newRoleColors: document.getElementById('new-role-colors'),
@@ -864,7 +873,9 @@ if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
 }
 
 function updateVoiceModeLabel() {
-  if (audio.serverMuted) {
+  if (audio.channelAfk) {
+    el.voiceModeLabel.textContent = 'Sala AFK (mic e áudio bloqueados)';
+  } else if (audio.serverMuted) {
     el.voiceModeLabel.textContent = 'Mutado pelo Admin';
   } else if (audio.channelMuted) {
     el.voiceModeLabel.textContent = 'Sala mutada (mic bloqueado)';
@@ -1154,6 +1165,10 @@ function syncActiveServerInviteUi() {
   if (el.btnAdminTabRoles) {
     el.btnAdminTabRoles.classList.toggle('hidden', state.role !== 'admin');
   }
+  if (el.btnAdminTabSettings) {
+    el.btnAdminTabSettings.classList.toggle('hidden', state.role !== 'admin');
+  }
+  syncServerSettingsForm();
   if (el.btnAdminTabServers) {
     el.btnAdminTabServers.classList.toggle('hidden', !showAppDbMode);
   }
@@ -1178,6 +1193,28 @@ function openInviteExpiredModal(message) {
       message || 'Este link de convite expirou, foi renovado ou o servidor foi excluído pelo dono.';
   }
   openModal('modal-invite-expired');
+}
+
+function openAfkMovedModal(minutes = 10) {
+  if (el.afkMovedMessage) {
+    const minNum = Math.max(1, Number(minutes) || 10);
+    el.afkMovedMessage.textContent = `Você ficou com o microfone ou áudio mutado por ${minNum} ${minNum === 1 ? 'minuto' : 'minutos'} e foi movido automaticamente para a sala AFK.`;
+  }
+  openModal('modal-afk-moved');
+}
+
+function syncServerSettingsForm() {
+  const srv = state.activeServer;
+  if (el.checkServerAfkEnabled) {
+    el.checkServerAfkEnabled.checked = Boolean(srv?.afkEnabled);
+  }
+  if (el.inputServerAfkMinutes) {
+    el.inputServerAfkMinutes.value = String(srv?.afkTimeoutMinutes || 10);
+  }
+  if (el.serverAfkMinutesField && el.checkServerAfkEnabled) {
+    const on = el.checkServerAfkEnabled.checked;
+    el.serverAfkMinutesField.style.opacity = on ? '1' : '0.55';
+  }
 }
 
 function renderServerRail() {
@@ -1438,7 +1475,8 @@ function connectWebSocket() {
         state.currentChannelId = msg.currentChannelId;
         state.serverState = msg.state;
         audio.setServerMuted(false);
-        audio.setChannelMuted(Boolean(msg.channelMuted));
+        audio.setChannelAfk(Boolean(msg.channelAfk));
+        audio.setChannelMuted(Boolean(msg.channelMuted || msg.channelAfk));
         rtc.setIceServers(msg.iceServers);
 
         if (state.serverOrigin && state.authToken) {
@@ -1471,11 +1509,6 @@ function connectWebSocket() {
         } else if (msg.inviteError) {
           showToast(msg.inviteError, true);
         }
-        const initialCh = findChannelById(msg.currentChannelId);
-        audio.notify('self-join', {
-          nickname: state.username,
-          channelName: initialCh ? initialCh.name : msg.currentChannelId
-        });
 
         if (audio.muted || audio.deafened) {
           sendWs({ type: 'user-state', muted: audio.muted, deafened: audio.deafened });
@@ -1511,7 +1544,8 @@ function connectWebSocket() {
         state.currentChannelId = msg.currentChannelId;
         state.serverState = msg.state;
         audio.setServerMuted(false);
-        audio.setChannelMuted(Boolean(msg.channelMuted));
+        audio.setChannelAfk(Boolean(msg.channelAfk));
+        audio.setChannelMuted(Boolean(msg.channelMuted || msg.channelAfk));
 
         if (state.serverOrigin) {
           prefs.lastServerByOrigin[state.serverOrigin] = state.activeServerId;
@@ -1529,7 +1563,6 @@ function connectWebSocket() {
         syncUrlChannel(msg.currentChannelId);
         appendSystemMessage(`Você entrou no servidor "${el.serverName.textContent}".`);
         if (msg.notice) showToast(msg.notice);
-        audio.notify('self-join', { nickname: state.username, channelName: msg.channelName || 'Lobby' });
 
         await rtc.connectToPeers(msg.peers || []);
         if (msg.passwordRequiredChannel) {
@@ -1567,7 +1600,8 @@ function connectWebSocket() {
 
       case 'channel-joined': {
         state.currentChannelId = msg.channelId;
-        audio.setChannelMuted(Boolean(msg.channelMuted));
+        audio.setChannelAfk(Boolean(msg.channelAfk));
+        audio.setChannelMuted(Boolean(msg.channelMuted || msg.channelAfk));
         syncVoiceButtons();
         closeContextMenu();
         closeModal('modal-password');
@@ -1578,17 +1612,24 @@ function connectWebSocket() {
 
         const ch = findChannelById(msg.channelId);
         const chName = msg.channelName || (ch ? ch.name : msg.channelId);
-        if (msg.movedBy) {
+        if (msg.afkAutoMoved) {
+          appendSystemMessage(`Você foi movido automaticamente para a sala #${chName} por inatividade.`);
+          openAfkMovedModal(msg.afkMinutes || state.activeServer?.afkTimeoutMinutes || 10);
+          audio.notify('afk-moved', { nickname: state.username, channelName: chName });
+        } else if (msg.movedBy) {
           appendSystemMessage(`Você foi movido para #${chName} por ${msg.movedBy}.`);
           showToast(`Movido para #${chName} por ${msg.movedBy}`);
           audio.notify('moved', { nickname: state.username, channelName: chName });
         } else {
           appendSystemMessage(`Você entrou em #${chName}.`);
           audio.notify('self-join', { nickname: state.username, channelName: chName });
-        }
-        if (msg.channelMuted) {
-          appendSystemMessage('Esta é uma sala mutada: o microfone fica bloqueado enquanto você estiver aqui.');
-          showToast('Sala mutada: seu microfone está bloqueado aqui.');
+          if (msg.channelAfk) {
+            appendSystemMessage('Sala AFK: seu microfone e áudio ficam bloqueados enquanto você estiver aqui.');
+            showToast('Sala AFK: microfone e áudio bloqueados aqui.');
+          } else if (msg.channelMuted) {
+            appendSystemMessage('Esta é uma sala mutada: o microfone fica bloqueado enquanto você estiver aqui.');
+            showToast('Sala mutada: seu microfone está bloqueado aqui.');
+          }
         }
 
         await rtc.connectToPeers(msg.peers || []);
@@ -1725,7 +1766,9 @@ function connectWebSocket() {
       case 'peer-joined': {
         if (msg.channelId === state.currentChannelId && msg.user) {
           appendSystemMessage(`${msg.user.nickname} entrou na sala.`);
-          audio.notify('peer-join', { nickname: msg.user.nickname });
+          if (!msg.wasMoved) {
+            audio.notify('peer-join', { nickname: msg.user.nickname });
+          }
         }
         break;
       }
@@ -1737,8 +1780,10 @@ function connectWebSocket() {
           rtc.removePeer(msg.userId);
           if (leftNick) {
             appendSystemMessage(`${leftNick} saiu da sala.`);
-            audio.notify('peer-leave', { nickname: leftNick });
-          } else {
+            if (!msg.wasMoved) {
+              audio.notify('peer-leave', { nickname: leftNick });
+            }
+          } else if (!msg.wasMoved) {
             audio.notify('peer-leave');
           }
         }
@@ -2146,7 +2191,13 @@ function createRoomNode(ch) {
   const meta = document.createElement('div');
   meta.className = 'channel-meta';
 
-  if (ch.mutedRoom) {
+  if (ch.isAfk) {
+    const afkTag = document.createElement('span');
+    afkTag.className = 'channel-afk-tag';
+    afkTag.textContent = 'AFK';
+    afkTag.title = 'Sala AFK automática: microfone e áudio bloqueados';
+    meta.appendChild(afkTag);
+  } else if (ch.mutedRoom) {
     const muteTag = document.createElement('span');
     muteTag.className = 'channel-muted-tag';
     muteTag.textContent = 'mutada';
@@ -2230,7 +2281,7 @@ function createRoomNode(ch) {
       const dot = document.createElement('span');
       dot.className = 'speaking-dot';
       dot.dataset.speakingDot = user.id;
-      if (user.deafened) dot.classList.add('deafened');
+      if (user.deafened || ch.isAfk) dot.classList.add('deafened');
       else if (user.muted || user.serverMuted || ch.mutedRoom) dot.classList.add('muted');
       else if (user.speaking) dot.classList.add('speaking');
 
@@ -2983,7 +3034,7 @@ function openChannelContextMenu(channel, x, y) {
     frag.appendChild(moveList);
   }
 
-  const canDeleteChannel = channel.id !== 'lobby' && hasPerm('manageChannels');
+  const canDeleteChannel = channel.id !== 'lobby' && !channel.isAfk && hasPerm('manageChannels');
 
   if (canDeleteChannel) {
     const div = document.createElement('div');
@@ -3528,11 +3579,17 @@ el.channelTree.addEventListener('scroll', closeContextMenu);
 function renderActiveChannelHeader() {
   const ch = findChannelById(state.currentChannelId);
   if (!ch) return;
-  el.activeChannelName.textContent = ch.mutedRoom ? `# ${ch.name} (Mutada)` : `# ${ch.name}`;
+  el.activeChannelName.textContent = ch.isAfk
+    ? `# ${ch.name} (AFK)`
+    : ch.mutedRoom
+      ? `# ${ch.name} (Mutada)`
+      : `# ${ch.name}`;
   const baseDesc = ch.description || 'Canal de voz em tempo real.';
-  el.activeChannelDesc.textContent = ch.mutedRoom
-    ? `${baseDesc} • Microfone bloqueado nesta sala.`
-    : baseDesc;
+  el.activeChannelDesc.textContent = ch.isAfk
+    ? `${baseDesc} • Microfone e áudio bloqueados nesta sala.`
+    : ch.mutedRoom
+      ? `${baseDesc} • Microfone bloqueado nesta sala.`
+      : baseDesc;
   el.activeChannelPeers.textContent = `${ch.userCount} ${ch.userCount === 1 ? 'na sala' : 'na sala'}`;
   el.chatInput.placeholder = `Enviar mensagem em #${ch.name}...`;
 }
@@ -3691,6 +3748,11 @@ function handleChannelClick(channel) {
 }
 
 function toggleMute() {
+  if (audio.channelAfk) {
+    audio.playCue('alert', false, true);
+    showToast('Microfone bloqueado: você está na sala AFK. Troque de sala para falar.', true);
+    return;
+  }
   if (audio.channelMuted) {
     audio.playCue('alert');
     showToast('Microfone bloqueado: esta é uma sala mutada.', true);
@@ -3704,6 +3766,11 @@ function toggleMute() {
 }
 
 function toggleDeafen() {
+  if (audio.channelAfk) {
+    audio.playCue('alert', false, true);
+    showToast('Áudio bloqueado: você está na sala AFK. Troque de sala para voltar a ouvir.', true);
+    return;
+  }
   const nextDeaf = !audio.deafened;
   audio.setDeafened(nextDeaf);
   audio.notify(nextDeaf ? 'deafen' : 'undeafen');
@@ -3712,29 +3779,39 @@ function toggleDeafen() {
 }
 
 function syncVoiceButtons() {
-  const micLocked = Boolean(audio.channelMuted || audio.serverMuted);
+  const micLocked = Boolean(audio.channelAfk || audio.channelMuted || audio.serverMuted);
   const micOff = Boolean(audio.muted || micLocked);
+  const deafLocked = Boolean(audio.channelAfk);
+  const deafOff = Boolean(audio.deafened || deafLocked);
 
   el.btnMute.classList.toggle('active-danger', micOff);
   el.btnMute.classList.toggle('locked-muted', micLocked);
   el.btnMute.setAttribute('aria-pressed', String(micOff));
   el.iconMicOn.classList.toggle('hidden', micOff);
   el.iconMicOff.classList.toggle('hidden', !micOff);
-  el.btnMute.title = audio.channelMuted
-    ? 'Microfone bloqueado nesta sala mutada'
-    : audio.serverMuted
-      ? 'Microfone mutado pelo administrador'
-      : prefs.muteShortcutLabel
-        ? `Ligar / Desligar microfone (${prefs.muteShortcutLabel})`
-        : 'Ligar / Desligar microfone';
+  el.btnMute.title = audio.channelAfk
+    ? 'Microfone bloqueado na sala AFK'
+    : audio.channelMuted
+      ? 'Microfone bloqueado nesta sala mutada'
+      : audio.serverMuted
+        ? 'Microfone mutado pelo administrador'
+        : prefs.muteShortcutLabel
+          ? `Ligar / Desligar microfone (${prefs.muteShortcutLabel})`
+          : 'Ligar / Desligar microfone';
 
-  el.btnDeafen.classList.toggle('active-danger', audio.deafened);
-  el.btnDeafen.setAttribute('aria-pressed', String(audio.deafened));
-  el.iconHeadsetOn.classList.toggle('hidden', audio.deafened);
-  el.iconHeadsetOff.classList.toggle('hidden', !audio.deafened);
+  el.btnDeafen.classList.toggle('active-danger', deafOff);
+  el.btnDeafen.classList.toggle('locked-muted', deafLocked);
+  el.btnDeafen.setAttribute('aria-pressed', String(deafOff));
+  el.iconHeadsetOn.classList.toggle('hidden', deafOff);
+  el.iconHeadsetOff.classList.toggle('hidden', !deafOff);
+  el.btnDeafen.title = audio.channelAfk
+    ? 'Áudio bloqueado na sala AFK'
+    : prefs.deafenShortcutLabel
+      ? `Ligar / Desligar áudio (${prefs.deafenShortcutLabel})`
+      : 'Ligar / Desligar áudio';
 
-  el.selfSpeakingDot.classList.toggle('muted', micOff && !audio.deafened);
-  el.selfSpeakingDot.classList.toggle('deafened', audio.deafened);
+  el.selfSpeakingDot.classList.toggle('muted', micOff && !deafOff);
+  el.selfSpeakingDot.classList.toggle('deafened', deafOff);
   updateVoiceModeLabel();
 }
 
@@ -3840,16 +3917,39 @@ function selectAdminTab(tab) {
   });
   el.adminTabAccounts.classList.toggle('hidden', tab !== 'accounts');
   el.adminTabRoles?.classList.toggle('hidden', tab !== 'roles');
+  el.adminTabSettings?.classList.toggle('hidden', tab !== 'settings');
   el.adminTabBans.classList.toggle('hidden', tab !== 'bans');
   el.adminTabServers?.classList.toggle('hidden', tab !== 'servers-db');
   if (tab === 'roles' && state.role === 'admin') {
     sendWs({ type: 'admin-action', action: 'list-roles' });
     renderRolesList();
   }
+  if (tab === 'settings') {
+    syncServerSettingsForm();
+  }
   if (tab === 'servers-db' && state.isGlobalAdmin) {
     sendWs({ type: 'admin-action', action: 'list-all-servers' });
   }
 }
+
+el.checkServerAfkEnabled?.addEventListener('change', () => {
+  if (el.serverAfkMinutesField) {
+    el.serverAfkMinutesField.style.opacity = el.checkServerAfkEnabled.checked ? '1' : '0.55';
+  }
+});
+
+el.formServerAfkSettings?.addEventListener('submit', (e) => {
+  e.preventDefault();
+  if (!state.connected || state.role !== 'admin') return;
+  const afkEnabled = Boolean(el.checkServerAfkEnabled?.checked);
+  const afkTimeoutMinutes = Math.max(1, Math.min(240, Number(el.inputServerAfkMinutes?.value) || 10));
+  sendWs({
+    type: 'admin-action',
+    action: 'update-server-settings',
+    afkEnabled,
+    afkTimeoutMinutes
+  });
+});
 
 document.querySelectorAll('[data-admin-tab]').forEach((btn) => {
   btn.addEventListener('click', () => selectAdminTab(btn.dataset.adminTab));
@@ -4375,11 +4475,16 @@ function openEditChannelModal(channel) {
   }
   state.editingChannelId = channel.id;
   el.editChannelName.value = channel.name || '';
+  el.editChannelName.disabled = Boolean(channel.isAfk);
   el.editChannelDesc.value = channel.description || '';
   el.editChannelPass.value = '';
+  el.editChannelPass.disabled = Boolean(channel.isAfk);
   if (el.checkEditChannelClearPass) el.checkEditChannelClearPass.checked = false;
-  el.editChannelClearPassField?.classList.toggle('hidden', !channel.hasPassword);
-  if (el.checkEditChannelMuted) el.checkEditChannelMuted.checked = Boolean(channel.mutedRoom);
+  el.editChannelClearPassField?.classList.toggle('hidden', !channel.hasPassword || Boolean(channel.isAfk));
+  if (el.checkEditChannelMuted) {
+    el.checkEditChannelMuted.checked = Boolean(channel.mutedRoom || channel.isAfk);
+    el.checkEditChannelMuted.disabled = Boolean(channel.isAfk);
+  }
 
   const categories = (state.serverState.channels || []).filter((c) => c.isCategory);
   if (el.editChannelCategory) {
@@ -4831,6 +4936,7 @@ window.addEventListener('keydown', (e) => {
       'modal-servers',
       'modal-rename-server',
       'modal-invite-expired',
+      'modal-afk-moved',
       'modal-media-viewer',
       'modal-password',
       'modal-settings',

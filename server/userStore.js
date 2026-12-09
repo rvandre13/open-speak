@@ -181,8 +181,21 @@ export class UserStore {
           icon TEXT NOT NULL DEFAULT '',
           owner_username TEXT NOT NULL DEFAULT 'system',
           invite_code TEXT UNIQUE NOT NULL,
+          afk_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+          afk_timeout_minutes INT NOT NULL DEFAULT 10,
+          afk_channel_id TEXT,
           created_at BIGINT NOT NULL
         );
+      `);
+
+      await this.pool.query(`
+        ALTER TABLE openspeak_servers ADD COLUMN IF NOT EXISTS afk_enabled BOOLEAN NOT NULL DEFAULT FALSE;
+      `);
+      await this.pool.query(`
+        ALTER TABLE openspeak_servers ADD COLUMN IF NOT EXISTS afk_timeout_minutes INT NOT NULL DEFAULT 10;
+      `);
+      await this.pool.query(`
+        ALTER TABLE openspeak_servers ADD COLUMN IF NOT EXISTS afk_channel_id TEXT;
       `);
 
       await this.pool.query(`
@@ -244,6 +257,10 @@ export class UserStore {
         ALTER TABLE openspeak_channels ADD COLUMN IF NOT EXISTS muted_room BOOLEAN NOT NULL DEFAULT FALSE;
       `);
 
+      await this.pool.query(`
+        ALTER TABLE openspeak_channels ADD COLUMN IF NOT EXISTS is_afk BOOLEAN NOT NULL DEFAULT FALSE;
+      `);
+
       // Migra banimentos legados (se existirem) para o servidor principal
       await this.pool.query(`
         INSERT INTO openspeak_server_bans (server_id, ip, nickname, reason, banned_by, banned_at)
@@ -272,7 +289,7 @@ export class UserStore {
       }
 
       const srvRes = await this.pool.query(
-        'SELECT id, name, icon, owner_username, invite_code, created_at FROM openspeak_servers ORDER BY created_at ASC'
+        'SELECT id, name, icon, owner_username, invite_code, afk_enabled, afk_timeout_minutes, afk_channel_id, created_at FROM openspeak_servers ORDER BY created_at ASC'
       );
       for (const row of srvRes.rows) {
         this.servers.set(row.id, {
@@ -281,6 +298,9 @@ export class UserStore {
           icon: row.icon || '',
           ownerUsername: row.owner_username || 'system',
           inviteCode: row.invite_code,
+          afkEnabled: Boolean(row.afk_enabled),
+          afkTimeoutMinutes: Math.max(1, Math.min(240, Number(row.afk_timeout_minutes) || 10)),
+          afkChannelId: row.afk_channel_id || null,
           createdAt: Number(row.created_at) || Date.now()
         });
       }
@@ -345,7 +365,7 @@ export class UserStore {
       }
 
       const chRes = await this.pool.query(
-        'SELECT id, server_id, name, description, is_category, parent_id, password_hash, muted_room, sort_order, created_at FROM openspeak_channels ORDER BY sort_order ASC, created_at ASC'
+        'SELECT id, server_id, name, description, is_category, parent_id, password_hash, muted_room, is_afk, sort_order, created_at FROM openspeak_channels ORDER BY sort_order ASC, created_at ASC'
       );
       for (const row of chRes.rows) {
         this.channels.set(row.id, {
@@ -357,6 +377,7 @@ export class UserStore {
           parentId: row.parent_id || null,
           passwordHash: row.password_hash || null,
           mutedRoom: Boolean(row.muted_room),
+          isAfk: Boolean(row.is_afk),
           order: Number(row.sort_order) || 0,
           createdAt: Number(row.created_at) || Date.now()
         });
@@ -392,6 +413,9 @@ export class UserStore {
         icon: '',
         ownerUsername: 'system',
         inviteCode: 'principal',
+        afkEnabled: false,
+        afkTimeoutMinutes: 10,
+        afkChannelId: null,
         createdAt: Date.now()
       };
       this.servers.set(DEFAULT_SERVER_ID, mainSrv);
@@ -764,6 +788,9 @@ export class UserStore {
           icon: String(srv.icon || ''),
           ownerUsername: String(srv.ownerUsername || 'system'),
           inviteCode: String(srv.inviteCode || srv.id),
+          afkEnabled: Boolean(srv.afkEnabled),
+          afkTimeoutMinutes: Math.max(1, Math.min(240, Number(srv.afkTimeoutMinutes) || 10)),
+          afkChannelId: srv.afkChannelId ? String(srv.afkChannelId) : null,
           createdAt: Number(srv.createdAt) || Date.now()
         });
       }
@@ -808,6 +835,7 @@ export class UserStore {
           parentId: ch.parentId ? String(ch.parentId) : null,
           passwordHash: ch.passwordHash ? String(ch.passwordHash) : null,
           mutedRoom: Boolean(ch.mutedRoom),
+          isAfk: Boolean(ch.isAfk),
           order: Number(ch.order) || 0,
           createdAt: Number(ch.createdAt) || Date.now()
         });
@@ -849,11 +877,23 @@ export class UserStore {
   async persistServer(srv) {
     if (this.pool) {
       await this.pool.query(
-        `INSERT INTO openspeak_servers (id, name, icon, owner_username, invite_code, created_at)
-         VALUES ($1, $2, $3, $4, $5, $6)
+        `INSERT INTO openspeak_servers (id, name, icon, owner_username, invite_code, afk_enabled, afk_timeout_minutes, afk_channel_id, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
          ON CONFLICT (id)
-         DO UPDATE SET name = EXCLUDED.name, icon = EXCLUDED.icon, invite_code = EXCLUDED.invite_code`,
-        [srv.id, srv.name, srv.icon || '', srv.ownerUsername, srv.inviteCode, srv.createdAt]
+         DO UPDATE SET name = EXCLUDED.name, icon = EXCLUDED.icon, invite_code = EXCLUDED.invite_code,
+                       afk_enabled = EXCLUDED.afk_enabled, afk_timeout_minutes = EXCLUDED.afk_timeout_minutes,
+                       afk_channel_id = EXCLUDED.afk_channel_id`,
+        [
+          srv.id,
+          srv.name,
+          srv.icon || '',
+          srv.ownerUsername,
+          srv.inviteCode,
+          Boolean(srv.afkEnabled),
+          Math.max(1, Math.min(240, Number(srv.afkTimeoutMinutes) || 10)),
+          srv.afkChannelId || null,
+          srv.createdAt
+        ]
       );
     } else {
       this.saveJson();
@@ -1162,6 +1202,9 @@ export class UserStore {
       icon: normalizeUsername(icon).slice(0, 4),
       ownerUsername: ownerAcc.username,
       inviteCode,
+      afkEnabled: false,
+      afkTimeoutMinutes: 10,
+      afkChannelId: null,
       createdAt: Date.now()
     };
 
@@ -1183,6 +1226,28 @@ export class UserStore {
       return { ok: false, code: 'INVALID_SERVER_NAME', error: 'Informe um nome válido (mín. 2 caracteres).' };
     }
     srv.name = clean;
+    await this.persistServer(srv);
+    return { ok: true, server: srv };
+  }
+
+  async updateServerAfkConfig(serverId, { afkEnabled, afkTimeoutMinutes, afkChannelId } = {}) {
+    const srv = this.servers.get(serverId);
+    if (!srv) {
+      return { ok: false, code: 'SERVER_NOT_FOUND', error: 'Servidor não encontrado.' };
+    }
+    if (typeof afkEnabled === 'boolean') {
+      srv.afkEnabled = afkEnabled;
+    }
+    if (afkTimeoutMinutes !== undefined) {
+      const parsed = Math.round(Number(afkTimeoutMinutes));
+      if (!Number.isFinite(parsed) || parsed < 1 || parsed > 240) {
+        return { ok: false, code: 'INVALID_AFK_TIMEOUT', error: 'O tempo AFK deve estar entre 1 e 240 minutos.' };
+      }
+      srv.afkTimeoutMinutes = parsed;
+    }
+    if (afkChannelId !== undefined) {
+      srv.afkChannelId = afkChannelId ? String(afkChannelId) : null;
+    }
     await this.persistServer(srv);
     return { ok: true, server: srv };
   }
@@ -1303,6 +1368,9 @@ export class UserStore {
         icon: srv.icon || '',
         ownerUsername: srv.ownerUsername,
         inviteCode: srv.inviteCode,
+        afkEnabled: Boolean(srv.afkEnabled),
+        afkTimeoutMinutes: Math.max(1, Math.min(240, Number(srv.afkTimeoutMinutes) || 10)),
+        afkChannelId: srv.afkChannelId || null,
         isMain: srv.id === DEFAULT_SERVER_ID,
         isOwner: srv.ownerUsername.toLowerCase() === key,
         role: details.role,
@@ -1444,19 +1512,21 @@ export class UserStore {
       isCategory: Boolean(channel.isCategory),
       parentId: channel.parentId ? String(channel.parentId) : null,
       passwordHash: channel.passwordHash ? String(channel.passwordHash) : null,
-      mutedRoom: Boolean(channel.mutedRoom),
+      mutedRoom: Boolean(channel.mutedRoom || channel.isAfk),
+      isAfk: Boolean(channel.isAfk),
       order: Number(channel.order) || 0,
       createdAt: Number(channel.createdAt) || Date.now()
     };
     this.channels.set(record.id, record);
     if (this.pool) {
       await this.pool.query(
-        `INSERT INTO openspeak_channels (id, server_id, name, description, is_category, parent_id, password_hash, muted_room, sort_order, created_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+        `INSERT INTO openspeak_channels (id, server_id, name, description, is_category, parent_id, password_hash, muted_room, is_afk, sort_order, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
          ON CONFLICT (id)
          DO UPDATE SET server_id = EXCLUDED.server_id, name = EXCLUDED.name, description = EXCLUDED.description,
                        is_category = EXCLUDED.is_category, parent_id = EXCLUDED.parent_id,
-                       password_hash = EXCLUDED.password_hash, muted_room = EXCLUDED.muted_room, sort_order = EXCLUDED.sort_order`,
+                       password_hash = EXCLUDED.password_hash, muted_room = EXCLUDED.muted_room,
+                       is_afk = EXCLUDED.is_afk, sort_order = EXCLUDED.sort_order`,
         [
           record.id,
           record.serverId,
@@ -1466,6 +1536,7 @@ export class UserStore {
           record.parentId,
           record.passwordHash,
           record.mutedRoom,
+          record.isAfk,
           record.order,
           record.createdAt
         ]

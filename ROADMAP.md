@@ -8,6 +8,11 @@
 
 ---
 
+## Concluído (`v2.3.0`)
+- [x] **Sala AFK automática nas Configurações do Grupo:** nova aba **`Configurações`** no Admin do Grupo para ativar/desativar a sala **AFK** automática e escolher o tempo em minutos. Ao ativar, a sala **AFK** é criada automaticamente com **microfone e áudio bloqueados** (não podem ser desmutados lá dentro), pode ser movida entre categorias, e criar salas manuais com o nome `"AFK"` fica bloqueado.
+- [x] **Detecção automática de inatividade (AFK):** usuários que ficarem com o microfone ou áudio mutado pelo tempo configurado são movidos automaticamente para a sala AFK com anúncio de voz **`"Você foi movido para a sala AFK"`** + janelinha de alerta com botão **Fechar**.
+- [x] **Anúncios de voz mais limpos:** removido o `"Conectado"` ao conectar/entrar em servidores; quando alguém é movido por um líder, **somente a pessoa movida** escuta **`"Movido para a sala [nome da sala]"`** (sem tocar `"Conectado"`).
+
 ## Concluído (`v2.2.0`)
 - [x] **Bloqueio de usuários comuns para criar/mover salas ou pessoas:** apenas Admins e cargos com permissão configurada podem criar/editar/mover salas, categorias ou usuários.
 - [x] **Sistema completo de Cargos & aba `Permissões` no Admin do Grupo:** cargo **`Moderador`** pré-existente + criação/edição/exclusão de cargos personalizados com cor, badges na árvore de canais e 5 permissões configuráveis em tempo real (**Criar categorias/salas**, **Mover pessoas**, **Mutar para todos**, **Banimentos** e **Excluir mensagens do chat/lobby**).

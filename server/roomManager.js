@@ -30,6 +30,10 @@ function sanitizeText(value, maxLength, fallback = '') {
   return cleaned.slice(0, maxLength);
 }
 
+function isReservedAfkName(name) {
+  return typeof name === 'string' && name.trim().toLowerCase() === 'afk';
+}
+
 export class RoomManager {
   constructor(config = {}) {
     this.maxUsersPerChannel = Number(config.maxUsersPerChannel) || 16;
@@ -56,7 +60,8 @@ export class RoomManager {
         isCategory: Boolean(ch.isCategory),
         parentId: ch.parentId ? String(ch.parentId) : null,
         passwordHash: ch.password ? hashPassword(String(ch.password)) : null,
-        mutedRoom: Boolean(ch.mutedRoom),
+        mutedRoom: Boolean(ch.mutedRoom || ch.isAfk),
+        isAfk: Boolean(ch.isAfk),
         order: idx,
         createdAt: Date.now(),
         createdBy: 'system',
@@ -75,9 +80,13 @@ export class RoomManager {
     if (sid === 'main' && this.channels.has(this.defaultChannelId)) {
       return this.defaultChannelId;
     }
-    const existing = Array.from(this.channels.values())
-      .filter((c) => c.serverId === sid && !c.isCategory)
-      .sort((a, b) => a.order - b.order || a.createdAt - b.createdAt)[0];
+    const existing =
+      Array.from(this.channels.values())
+        .filter((c) => c.serverId === sid && !c.isCategory && !c.isAfk)
+        .sort((a, b) => a.order - b.order || a.createdAt - b.createdAt)[0] ||
+      Array.from(this.channels.values())
+        .filter((c) => c.serverId === sid && !c.isCategory)
+        .sort((a, b) => a.order - b.order || a.createdAt - b.createdAt)[0];
     if (existing) return existing.id;
 
     // Cria automaticamente a categoria Lobby + sala Lobby permanente padrão para servidores novos
@@ -117,6 +126,7 @@ export class RoomManager {
       parentId,
       passwordHash: null,
       mutedRoom: false,
+      isAfk: false,
       order: 10,
       createdAt: now,
       createdBy: 'system',
@@ -128,6 +138,39 @@ export class RoomManager {
 
   ensureServer(serverId) {
     return this.getDefaultChannelId(serverId);
+  }
+
+  ensureAfkChannel(serverId = 'main') {
+    const sid = serverId || 'main';
+    const existing = Array.from(this.channels.values()).find(
+      (c) => (c.serverId || 'main') === sid && !c.isCategory && c.isAfk
+    );
+    if (existing) {
+      existing.mutedRoom = true;
+      existing.permanent = true;
+      existing.isAfk = true;
+      return existing;
+    }
+    const id = sid === 'main' ? 'afk-auto-main' : `afk-${sid}`;
+    const channel = {
+      id,
+      serverId: sid,
+      name: 'AFK',
+      description: 'Sala AFK automática (microfone e áudio bloqueados)',
+      permanent: true,
+      isCategory: false,
+      parentId: null,
+      passwordHash: null,
+      mutedRoom: true,
+      isAfk: true,
+      order: 900,
+      createdAt: Date.now(),
+      createdBy: 'system',
+      users: new Set(),
+      messages: []
+    };
+    this.channels.set(id, channel);
+    return channel;
   }
 
   loadPersistedChannels(records = []) {
@@ -167,7 +210,8 @@ export class RoomManager {
         existing.description = sanitizeText(rec.description, MAX_CHANNEL_DESC_LENGTH, existing.description);
         existing.isCategory = Boolean(rec.isCategory);
         existing.parentId = parentId;
-        existing.mutedRoom = Boolean(rec.mutedRoom);
+        existing.isAfk = Boolean(rec.isAfk);
+        existing.mutedRoom = Boolean(rec.mutedRoom || rec.isAfk);
         existing.order = Number.isFinite(Number(rec.order)) ? Number(rec.order) : existing.order;
         if (rec.passwordHash !== undefined) existing.passwordHash = rec.passwordHash || null;
       } else {
@@ -180,7 +224,8 @@ export class RoomManager {
           isCategory: Boolean(rec.isCategory),
           parentId,
           passwordHash: rec.passwordHash || null,
-          mutedRoom: Boolean(rec.mutedRoom),
+          mutedRoom: Boolean(rec.mutedRoom || rec.isAfk),
+          isAfk: Boolean(rec.isAfk),
           order: Number.isFinite(Number(rec.order)) ? Number(rec.order) : 100 + this.channels.size,
           createdAt: Number(rec.createdAt) || Date.now(),
           createdBy: 'admin',
@@ -248,6 +293,7 @@ export class RoomManager {
       serverMuted: false,
       deafened: false,
       speaking: false,
+      afkSince: null,
       joinedAt: Date.now()
     };
 
@@ -261,7 +307,8 @@ export class RoomManager {
       user: this.serializeUser(user),
       serverId: sid,
       channelId: user.channelId,
-      channelMuted: Boolean(channel?.mutedRoom),
+      channelMuted: Boolean(channel?.mutedRoom || channel?.isAfk),
+      channelAfk: Boolean(channel?.isAfk),
       peers: this.getChannelPeers(user.channelId, id),
       messages: this.getChannelMessages(channel),
       passwordRequiredChannel
@@ -320,6 +367,7 @@ export class RoomManager {
     if (targetChannel) {
       targetChannel.users.add(userId);
     }
+    user.afkSince = !targetChannel?.isAfk && (user.muted || user.deafened) ? Date.now() : null;
 
     return {
       ok: true,
@@ -329,7 +377,8 @@ export class RoomManager {
       serverId: sid,
       channelId: targetChannelId,
       channelName: targetChannel?.name || 'Lobby',
-      channelMuted: Boolean(targetChannel?.mutedRoom),
+      channelMuted: Boolean(targetChannel?.mutedRoom || targetChannel?.isAfk),
+      channelAfk: Boolean(targetChannel?.isAfk),
       peers: this.getChannelPeers(targetChannelId, userId),
       messages: this.getChannelMessages(targetChannel),
       passwordRequiredChannel,
@@ -436,11 +485,19 @@ export class RoomManager {
     createdBy = null,
     permanent = false,
     parentId = null,
-    mutedRoom = false
+    mutedRoom = false,
+    isAfk = false
   }) {
     const cleanName = sanitizeText(name, MAX_CHANNEL_NAME_LENGTH, '');
     if (!cleanName) {
       return { ok: false, code: 'INVALID_CHANNEL_NAME', error: 'Informe um nome válido para a sala.' };
+    }
+    if (!isAfk && isReservedAfkName(cleanName)) {
+      return {
+        ok: false,
+        code: 'RESERVED_AFK_NAME',
+        error: 'O nome "AFK" é reservado. Ative a Sala AFK automática nas Configurações do Grupo.'
+      };
     }
 
     const sid = serverId || 'main';
@@ -475,7 +532,8 @@ export class RoomManager {
       isCategory: false,
       parentId: validParentId,
       passwordHash: cleanPassword ? hashPassword(cleanPassword) : null,
-      mutedRoom: Boolean(mutedRoom),
+      mutedRoom: Boolean(mutedRoom || isAfk),
+      isAfk: Boolean(isAfk),
       order: isPermanent ? 200 + this.channels.size : 1000 + this.channels.size,
       createdAt: Date.now(),
       createdBy,
@@ -496,7 +554,14 @@ export class RoomManager {
     if (!cleanName) {
       return { ok: false, code: 'INVALID_CHANNEL_NAME', error: 'Informe um nome válido.' };
     }
-    channel.name = cleanName;
+    if (!channel.isCategory && !channel.isAfk && isReservedAfkName(cleanName)) {
+      return {
+        ok: false,
+        code: 'RESERVED_AFK_NAME',
+        error: 'O nome "AFK" é reservado. Ative a Sala AFK automática nas Configurações do Grupo.'
+      };
+    }
+    channel.name = channel.isAfk ? 'AFK' : cleanName;
     if (typeof description === 'string') {
       channel.description = sanitizeText(description, MAX_CHANNEL_DESC_LENGTH, '');
     }
@@ -513,7 +578,14 @@ export class RoomManager {
       if (!cleanName) {
         return { ok: false, code: 'INVALID_CHANNEL_NAME', error: 'Informe um nome válido para a sala.' };
       }
-      channel.name = cleanName;
+      if (!channel.isCategory && !channel.isAfk && isReservedAfkName(cleanName)) {
+        return {
+          ok: false,
+          code: 'RESERVED_AFK_NAME',
+          error: 'O nome "AFK" é reservado. Ative a Sala AFK automática nas Configurações do Grupo.'
+        };
+      }
+      channel.name = channel.isAfk ? 'AFK' : cleanName;
     }
     if (typeof description === 'string') {
       channel.description = sanitizeText(description, MAX_CHANNEL_DESC_LENGTH, '');
@@ -530,17 +602,22 @@ export class RoomManager {
       }
     }
     if (!channel.isCategory) {
-      if (clearPassword) {
+      if (channel.isAfk) {
         channel.passwordHash = null;
-      } else if (typeof password === 'string' && password.trim()) {
-        channel.passwordHash = hashPassword(password.trim());
-      }
-      if (typeof mutedRoom === 'boolean') {
-        channel.mutedRoom = mutedRoom;
-        if (channel.mutedRoom) {
-          for (const uid of channel.users) {
-            const u = this.users.get(uid);
-            if (u) u.speaking = false;
+        channel.mutedRoom = true;
+      } else {
+        if (clearPassword) {
+          channel.passwordHash = null;
+        } else if (typeof password === 'string' && password.trim()) {
+          channel.passwordHash = hashPassword(password.trim());
+        }
+        if (typeof mutedRoom === 'boolean') {
+          channel.mutedRoom = mutedRoom;
+          if (channel.mutedRoom) {
+            for (const uid of channel.users) {
+              const u = this.users.get(uid);
+              if (u) u.speaking = false;
+            }
           }
         }
       }
@@ -631,7 +708,8 @@ export class RoomManager {
         alreadyInChannel: true,
         previousChannelId: targetChannelId,
         channelId: targetChannelId,
-        channelMuted: Boolean(targetChannel.mutedRoom),
+        channelMuted: Boolean(targetChannel.mutedRoom || targetChannel.isAfk),
+        channelAfk: Boolean(targetChannel.isAfk),
         peers: this.getChannelPeers(targetChannelId, userId),
         messages: this.getChannelMessages(targetChannel),
         removedChannelId: null
@@ -661,13 +739,21 @@ export class RoomManager {
     user.channelId = targetChannelId;
     user.speaking = false;
     targetChannel.users.add(userId);
+    if (targetChannel.isAfk) {
+      user.afkSince = null;
+    } else if ((previousChannel?.isAfk || !user.afkSince) && (user.muted || user.deafened)) {
+      user.afkSince = Date.now();
+    } else if (!user.muted && !user.deafened) {
+      user.afkSince = null;
+    }
 
     return {
       ok: true,
       alreadyInChannel: false,
       previousChannelId,
       channelId: targetChannelId,
-      channelMuted: Boolean(targetChannel.mutedRoom),
+      channelMuted: Boolean(targetChannel.mutedRoom || targetChannel.isAfk),
+      channelAfk: Boolean(targetChannel.isAfk),
       peers: this.getChannelPeers(targetChannelId, userId),
       messages: this.getChannelMessages(targetChannel),
       removedChannelId
@@ -686,9 +772,16 @@ export class RoomManager {
       user.deafened = patch.deafened;
       if (user.deafened) user.speaking = false;
     }
+    const curCh = this.channels.get(user.channelId);
+    if (user.muted || user.deafened) {
+      if (!curCh?.isAfk && !user.afkSince) {
+        user.afkSince = Date.now();
+      }
+    } else {
+      user.afkSince = null;
+    }
     if (typeof patch.speaking === 'boolean') {
-      const curCh = this.channels.get(user.channelId);
-      const isMutedRoom = Boolean(curCh?.mutedRoom);
+      const isMutedRoom = Boolean(curCh?.mutedRoom || curCh?.isAfk);
       user.speaking = !user.muted && !user.serverMuted && !isMutedRoom && !user.deafened && patch.speaking;
     }
 
@@ -761,10 +854,17 @@ export class RoomManager {
     return this.serializeUser(user);
   }
 
-  deleteChannel(channelId) {
+  deleteChannel(channelId, { allowDeleteAfk = false } = {}) {
     const channel = this.channels.get(channelId);
     if (!channel) {
       return { ok: false, code: 'CHANNEL_NOT_FOUND', error: 'Canal não encontrado.' };
+    }
+    if (channel.isAfk && !allowDeleteAfk) {
+      return {
+        ok: false,
+        code: 'CANNOT_DELETE_AFK_DIRECTLY',
+        error: 'Para remover a sala AFK, desative a opção nas Configurações do Grupo.'
+      };
     }
     const sid = channel.serverId || 'main';
     if (sid === 'main' && channelId === this.defaultChannelId) {
@@ -776,6 +876,7 @@ export class RoomManager {
       fallbackChannel = Array.from(this.channels.values())
         .filter((c) => (c.serverId || 'main') === sid && !c.isCategory && c.id !== channelId)
         .sort((a, b) => {
+          if (Boolean(a.isAfk) !== Boolean(b.isAfk)) return a.isAfk ? 1 : -1;
           if (a.permanent !== b.permanent) return a.permanent ? -1 : 1;
           if (a.order !== b.order) return a.order - b.order;
           return a.createdAt - b.createdAt;
@@ -798,6 +899,7 @@ export class RoomManager {
       if (user && fallbackChannel) {
         user.channelId = fallbackChannelId;
         user.speaking = false;
+        user.afkSince = !fallbackChannel.isAfk && (user.muted || user.deafened) ? Date.now() : null;
         fallbackChannel.users.add(uid);
       }
     }
@@ -822,7 +924,8 @@ export class RoomManager {
       detachedChildren,
       fallbackChannelId,
       fallbackChannelName: fallbackChannel?.name || 'Lobby',
-      fallbackChannelMuted: Boolean(fallbackChannel?.mutedRoom),
+      fallbackChannelMuted: Boolean(fallbackChannel?.mutedRoom || fallbackChannel?.isAfk),
+      fallbackChannelAfk: Boolean(fallbackChannel?.isAfk),
       movedUserIds
     };
   }
@@ -967,7 +1070,8 @@ export class RoomManager {
       parentId: channel.parentId || null,
       order: channel.order,
       hasPassword: Boolean(channel.passwordHash),
-      mutedRoom: Boolean(channel.mutedRoom),
+      mutedRoom: Boolean(channel.mutedRoom || channel.isAfk),
+      isAfk: Boolean(channel.isAfk),
       userCount: users.length,
       maxUsers: this.maxUsersPerChannel,
       users

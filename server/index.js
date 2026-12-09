@@ -650,6 +650,9 @@ export function createOpenSpeakServer(overrides = {}) {
       name: srv.name,
       icon: srv.icon || '',
       inviteCode: srv.inviteCode,
+      afkEnabled: Boolean(srv.afkEnabled),
+      afkTimeoutMinutes: Math.max(1, Math.min(240, Number(srv.afkTimeoutMinutes) || 10)),
+      afkChannelId: srv.afkChannelId || null,
       isMain: srv.id === DEFAULT_SERVER_ID,
       isOwner: srv.ownerUsername.toLowerCase() === username.toLowerCase(),
       role: member.role,
@@ -669,6 +672,7 @@ export function createOpenSpeakServer(overrides = {}) {
       currentChannelId: sw.channelId,
       channelName: sw.channelName,
       channelMuted: Boolean(sw.channelMuted),
+      channelAfk: Boolean(sw.channelAfk),
       peers: sw.peers,
       messages: sw.messages,
       passwordRequiredChannel: sw.passwordRequiredChannel,
@@ -795,6 +799,9 @@ export function createOpenSpeakServer(overrides = {}) {
             name: activeSrv.name,
             icon: activeSrv.icon || '',
             inviteCode: activeSrv.inviteCode,
+            afkEnabled: Boolean(activeSrv.afkEnabled),
+            afkTimeoutMinutes: Math.max(1, Math.min(240, Number(activeSrv.afkTimeoutMinutes) || 10)),
+            afkChannelId: activeSrv.afkChannelId || null,
             isMain: activeSrv.id === DEFAULT_SERVER_ID,
             isOwner: activeSrv.ownerUsername.toLowerCase() === account.username.toLowerCase(),
             role: member.role,
@@ -820,6 +827,7 @@ export function createOpenSpeakServer(overrides = {}) {
             iceServers: config.iceServers,
             currentChannelId: joined.channelId,
             channelMuted: Boolean(joined.channelMuted),
+            channelAfk: Boolean(joined.channelAfk),
             peers: joined.peers,
             messages: joined.messages,
             passwordRequiredChannel: joined.passwordRequiredChannel,
@@ -1078,6 +1086,7 @@ export function createOpenSpeakServer(overrides = {}) {
             channelId: result.channelId,
             channelName: roomManager.channels.get(result.channelId)?.name || result.channelId,
             channelMuted: Boolean(result.channelMuted),
+            channelAfk: Boolean(result.channelAfk),
             peers: result.peers,
             messages: result.messages
           });
@@ -1136,6 +1145,7 @@ export function createOpenSpeakServer(overrides = {}) {
                 channelId: joinRes.channelId,
                 channelName: created.channel.name,
                 channelMuted: Boolean(joinRes.channelMuted),
+                channelAfk: Boolean(joinRes.channelAfk),
                 peers: joinRes.peers,
                 messages: joinRes.messages
               });
@@ -1353,12 +1363,18 @@ export function createOpenSpeakServer(overrides = {}) {
               const movedUser = roomManager.getUser(targetId);
               broadcastChannel(
                 moveRes.previousChannelId,
-                { type: 'peer-left', channelId: moveRes.previousChannelId, userId: targetId, nickname: movedUser?.nickname || targetUser.nickname },
+                {
+                  type: 'peer-left',
+                  channelId: moveRes.previousChannelId,
+                  userId: targetId,
+                  nickname: movedUser?.nickname || targetUser.nickname,
+                  wasMoved: true
+                },
                 targetId
               );
               broadcastChannel(
                 moveRes.channelId,
-                { type: 'peer-joined', channelId: moveRes.channelId, user: movedUser },
+                { type: 'peer-joined', channelId: moveRes.channelId, user: movedUser, wasMoved: true },
                 targetId
               );
               broadcastState(sid);
@@ -1369,6 +1385,7 @@ export function createOpenSpeakServer(overrides = {}) {
                   channelId: moveRes.channelId,
                   channelName: roomManager.channels.get(moveRes.channelId)?.name || moveRes.channelId,
                   channelMuted: Boolean(moveRes.channelMuted),
+                  channelAfk: Boolean(moveRes.channelAfk),
                   peers: moveRes.peers,
                   messages: moveRes.messages,
                   movedBy: actor.nickname
@@ -1774,6 +1791,7 @@ export function createOpenSpeakServer(overrides = {}) {
                   channelId: delRes.fallbackChannelId,
                   channelName: delRes.fallbackChannelName,
                   channelMuted: Boolean(delRes.fallbackChannelMuted),
+                  channelAfk: Boolean(delRes.fallbackChannelAfk),
                   peers: roomManager.getChannelPeers(delRes.fallbackChannelId, movedId),
                   messages: roomManager.getChannelMessages(fallbackChannel),
                   movedBy: `${actor.nickname} (sala removida)`
@@ -1791,6 +1809,91 @@ export function createOpenSpeakServer(overrides = {}) {
               message: 'Apenas administradores podem executar esta ação.'
             });
             return;
+          }
+
+          if (action === 'update-server-settings') {
+            const wantAfk = Boolean(msg.afkEnabled);
+            const rawMinutes =
+              msg.afkTimeoutMinutes !== undefined ? Number(msg.afkTimeoutMinutes) : undefined;
+            const srv = userStore.getServer(sid);
+            if (!srv) {
+              sendJson(ws, { type: 'error', code: 'SERVER_NOT_FOUND', message: 'Servidor não encontrado.' });
+              return;
+            }
+
+            let nextAfkChannelId = srv.afkChannelId || null;
+
+            if (wantAfk) {
+              const afkCh = roomManager.ensureAfkChannel(sid);
+              await userStore.saveChannel(afkCh);
+              nextAfkChannelId = afkCh.id;
+            } else {
+              const existingAfk =
+                (srv.afkChannelId && roomManager.channels.get(srv.afkChannelId)) ||
+                Array.from(roomManager.channels.values()).find(
+                  (c) => (c.serverId || DEFAULT_SERVER_ID) === sid && !c.isCategory && c.isAfk
+                );
+              if (existingAfk) {
+                const delRes = roomManager.deleteChannel(existingAfk.id, { allowDeleteAfk: true });
+                if (delRes.ok) {
+                  await userStore.deletePersistedChannel(existingAfk.id);
+                  const fallbackChannel = roomManager.channels.get(delRes.fallbackChannelId);
+                  for (const movedId of delRes.movedUserIds) {
+                    const movedUser = roomManager.getUser(movedId);
+                    if (movedUser) {
+                      broadcastChannel(
+                        delRes.fallbackChannelId,
+                        { type: 'peer-joined', channelId: delRes.fallbackChannelId, user: movedUser, wasMoved: true },
+                        movedId
+                      );
+                    }
+                    const movedWs = socketsByUserId.get(movedId);
+                    if (movedWs) {
+                      sendJson(movedWs, {
+                        type: 'channel-joined',
+                        channelId: delRes.fallbackChannelId,
+                        channelName: delRes.fallbackChannelName,
+                        channelMuted: Boolean(delRes.fallbackChannelMuted),
+                        channelAfk: Boolean(delRes.fallbackChannelAfk),
+                        peers: roomManager.getChannelPeers(delRes.fallbackChannelId, movedId),
+                        messages: roomManager.getChannelMessages(fallbackChannel),
+                        movedBy: `${actor.nickname} (sala AFK desativada)`
+                      });
+                    }
+                  }
+                }
+              }
+              nextAfkChannelId = null;
+            }
+
+            const upd = await userStore.updateServerAfkConfig(sid, {
+              afkEnabled: wantAfk,
+              afkTimeoutMinutes: rawMinutes,
+              afkChannelId: nextAfkChannelId
+            });
+            if (!upd.ok) {
+              sendJson(ws, { type: 'error', code: upd.code, message: upd.error });
+              return;
+            }
+
+            broadcastState(sid);
+            for (const uid of roomManager.getServerUserIds(sid)) {
+              const u = roomManager.getUser(uid);
+              const sock = socketsByUserId.get(uid);
+              if (u && sock) {
+                sendJson(sock, {
+                  type: 'servers-list',
+                  servers: userStore.getUserServers(u.username),
+                  notice:
+                    uid === userId
+                      ? wantAfk
+                        ? `Sala AFK automática ativada (${upd.server.afkTimeoutMinutes} min)!`
+                        : 'Sala AFK automática desativada.'
+                      : undefined
+                });
+              }
+            }
+            break;
           }
 
           if (action === 'list-roles') {
@@ -2141,9 +2244,73 @@ export function createOpenSpeakServer(overrides = {}) {
   }, 30000);
   heartbeatInterval.unref();
 
+  const afkCheckIntervalMs = Math.max(50, Number(config.afkCheckIntervalMs) || 5000);
+  const afkUnitMs = Math.max(20, Number(config.afkUnitMs) || 60000);
+  const afkCheckInterval = setInterval(() => {
+    const now = Date.now();
+    for (const user of roomManager.users.values()) {
+      if (!(user.muted || user.deafened) || !user.afkSince) continue;
+      const sid = user.serverId || DEFAULT_SERVER_ID;
+      const srv = userStore.getServer(sid);
+      if (!srv || !srv.afkEnabled || !srv.afkChannelId) continue;
+      if (user.channelId === srv.afkChannelId) continue;
+
+      const timeoutMinutes = Math.max(1, Math.min(240, Number(srv.afkTimeoutMinutes) || 10));
+      if (now - user.afkSince < timeoutMinutes * afkUnitMs) continue;
+
+      const afkCh = roomManager.channels.get(srv.afkChannelId);
+      if (!afkCh || (afkCh.serverId || DEFAULT_SERVER_ID) !== sid || afkCh.isCategory) continue;
+
+      const moveRes = roomManager.joinChannel(user.id, afkCh.id, '', { bypassPassword: true });
+      if (!moveRes.ok || moveRes.alreadyInChannel) continue;
+
+      const movedUser = roomManager.getUser(user.id);
+      broadcastChannel(
+        moveRes.previousChannelId,
+        {
+          type: 'peer-left',
+          channelId: moveRes.previousChannelId,
+          userId: user.id,
+          nickname: movedUser?.nickname || user.nickname,
+          wasMoved: true
+        },
+        user.id
+      );
+      broadcastChannel(
+        moveRes.channelId,
+        { type: 'peer-joined', channelId: moveRes.channelId, user: movedUser, wasMoved: true },
+        user.id
+      );
+      broadcastState(sid);
+
+      const targetWs = socketsByUserId.get(user.id);
+      if (targetWs) {
+        sendJson(targetWs, {
+          type: 'channel-joined',
+          channelId: moveRes.channelId,
+          channelName: afkCh.name,
+          channelMuted: true,
+          channelAfk: true,
+          afkAutoMoved: true,
+          afkMinutes: timeoutMinutes,
+          peers: moveRes.peers,
+          messages: moveRes.messages
+        });
+      }
+    }
+  }, afkCheckIntervalMs);
+  afkCheckInterval.unref();
+
   async function start() {
     await userStore.init();
     roomManager.loadPersistedChannels(userStore.listChannels());
+    for (const srv of userStore.listAllServers()) {
+      if (srv.afkEnabled && (!srv.afkChannelId || !roomManager.channels.has(srv.afkChannelId))) {
+        const afkCh = roomManager.ensureAfkChannel(srv.id);
+        await userStore.saveChannel(afkCh);
+        await userStore.updateServerAfkConfig(srv.id, { afkChannelId: afkCh.id });
+      }
+    }
     await new Promise((resolve, reject) => {
       server.once('error', reject);
       server.listen(config.port, config.host, () => {
@@ -2165,6 +2332,7 @@ export function createOpenSpeakServer(overrides = {}) {
 
   async function close() {
     clearInterval(heartbeatInterval);
+    clearInterval(afkCheckInterval);
     mediaStore.close();
     for (const client of wss.clients) {
       client.terminate();

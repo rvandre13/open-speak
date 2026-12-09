@@ -32,6 +32,8 @@ export class AudioEngine {
     this.muted = false;
     this.serverMuted = false;
     this.channelMuted = false;
+    this.channelAfk = false;
+    this.channelDeafened = false;
     this.deafened = false;
     this.masterVolume = 1.0; // 0..2
     this.mode = 'vad'; // 'vad' | 'ptt'
@@ -128,7 +130,7 @@ export class AudioEngine {
       this.loopbackGain.connect(this.ctx.destination);
 
       this.masterOutputGain = this.ctx.createGain();
-      this.masterOutputGain.gain.value = this.deafened ? 0 : this.masterVolume;
+      this.masterOutputGain.gain.value = this.deafened || this.channelDeafened ? 0 : this.masterVolume;
       this.masterOutputGain.connect(this.ctx.destination);
 
       // Keepalive inaudível (-120 dB) para impedir o navegador de suspender/congelar a aba em segundo plano
@@ -586,27 +588,45 @@ export class AudioEngine {
   }
 
   setChannelMuted(channelMuted) {
-    this.channelMuted = Boolean(channelMuted);
+    this.channelMuted = Boolean(channelMuted || this.channelAfk);
     this.updateGate(0);
   }
 
-  setDeafened(deafened) {
-    this.deafened = Boolean(deafened);
+  setChannelAfk(isAfk) {
+    this.channelAfk = Boolean(isAfk);
+    this.channelDeafened = this.channelAfk;
+    if (this.channelAfk) {
+      this.channelMuted = true;
+    }
+    this._syncMasterOutputGain();
+    this.updateGate(0);
+  }
+
+  _syncMasterOutputGain() {
+    const effectiveDeaf = Boolean(this.deafened || this.channelDeafened);
     if (this.masterOutputGain && this.ctx) {
       this.masterOutputGain.gain.setTargetAtTime(
-        this.deafened ? 0 : this.masterVolume,
+        effectiveDeaf ? 0 : this.masterVolume,
         this.ctx.currentTime,
         0.015
       );
     }
+    for (const entry of this.remotePeers.values()) {
+      if (!entry.gainNode && entry.audioEl) {
+        entry.audioEl.muted = effectiveDeaf;
+      }
+    }
+  }
+
+  setDeafened(deafened) {
+    this.deafened = Boolean(deafened);
+    this._syncMasterOutputGain();
     this.updateGate(0);
   }
 
   setMasterVolume(gainValue) {
     this.masterVolume = Math.max(0, Math.min(2, Number(gainValue)));
-    if (this.masterOutputGain && this.ctx && !this.deafened) {
-      this.masterOutputGain.gain.setTargetAtTime(this.masterVolume, this.ctx.currentTime, 0.015);
-    }
+    this._syncMasterOutputGain();
   }
 
   setMode(mode) {
@@ -625,7 +645,7 @@ export class AudioEngine {
     const next = Boolean(pressed);
     if (this.pttPressed === next) return;
     this.pttPressed = next;
-    if (this.mode === 'ptt' && !this.muted && !this.serverMuted && !this.channelMuted && !this.deafened) {
+    if (this.mode === 'ptt' && !this.muted && !this.serverMuted && !this.channelMuted && !this.deafened && !this.channelDeafened) {
       this.playCue(next ? 'ptt-on' : 'ptt-off');
     }
     this.updateGate(0);
@@ -685,7 +705,7 @@ export class AudioEngine {
     const now = performance.now();
     let shouldTransmit = false;
 
-    if (this.micAvailable && !this.muted && !this.serverMuted && !this.channelMuted && !this.deafened) {
+    if (this.micAvailable && !this.muted && !this.serverMuted && !this.channelMuted && !this.deafened && !this.channelDeafened) {
       if (this.mode === 'ptt') {
         shouldTransmit = this.pttPressed;
       } else {
@@ -740,7 +760,7 @@ export class AudioEngine {
 
       this.remotePeers.set(peerId, { stream, audioEl, source, gainNode });
     } else {
-      audioEl.muted = this.deafened;
+      audioEl.muted = Boolean(this.deafened || this.channelDeafened);
       audioEl.volume = Math.min(1, this.peerVolumes.get(peerId) ?? 1);
       audioEl.play().catch(() => {});
       this.remotePeers.set(peerId, { stream, audioEl, source: null, gainNode: null });
@@ -821,8 +841,11 @@ export class AudioEngine {
     // Mutar mic e silenciar áudio usam somente efeito sonoro local.
     switch (eventType) {
       case 'self-join':
-      case 'moved':
         return 'Conectado';
+      case 'moved':
+        return info.channelName ? `Movido para a sala ${info.channelName}` : 'Movido de sala';
+      case 'afk-moved':
+        return 'Você foi movido para a sala AFK';
       case 'peer-join':
         return `${nick} entrou na sala`;
       case 'peer-leave':
@@ -935,13 +958,14 @@ export class AudioEngine {
 
   notify(eventType, info = {}) {
     if (this.notificationMode === 'off') return;
-    const isDeafenEvent = eventType === 'deafen' || eventType === 'undeafen';
-    if (this.deafened && !isDeafenEvent) return;
+    const forceEvent =
+      eventType === 'deafen' || eventType === 'undeafen' || eventType === 'afk-moved';
+    if ((this.deafened || this.channelDeafened) && !forceEvent) return;
 
     if (this.notificationMode === 'voice') {
       const text = this.buildAnnouncementText(eventType, info);
       if (text) {
-        this.speakText(text, { force: isDeafenEvent });
+        this.speakText(text, { force: forceEvent });
         return;
       }
     }
@@ -951,6 +975,7 @@ export class AudioEngine {
       'peer-leave': 'leave',
       'self-join': 'join',
       moved: 'join',
+      'afk-moved': 'alert',
       mute: 'mute',
       unmute: 'unmute',
       deafen: 'deafen',
@@ -958,14 +983,14 @@ export class AudioEngine {
       disconnect: 'leave',
       alert: 'alert'
     };
-    this.playCue(cueMap[eventType] || eventType);
+    this.playCue(cueMap[eventType] || eventType, false, forceEvent);
   }
 
-  playCue(type, retried = false) {
+  playCue(type, retried = false, force = false) {
     if (this.notificationMode === 'off' || !this.cuesEnabled || !this.ctx) return;
-    if (this.deafened && type !== 'deafen' && type !== 'undeafen') return;
+    if ((this.deafened || this.channelDeafened) && !force && type !== 'deafen' && type !== 'undeafen') return;
     if (this.ctx.state === 'suspended' && !retried) {
-      this.ctx.resume().then(() => this.playCue(type, true)).catch(() => {});
+      this.ctx.resume().then(() => this.playCue(type, true, force)).catch(() => {});
       return;
     }
     if (this.ctx.state !== 'running') return;

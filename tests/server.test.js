@@ -791,3 +791,106 @@ test('Open Speak: salas padrão apagadas no servidor principal não retornam ap�
   assert.equal(ids.includes('squad-2'), false);
   assert.equal(ids.includes('afk'), false);
 });
+
+test('Open Speak v2.3: Sala AFK automática, bloqueio de nome reservado, mover entre categorias e timer AFK', async (t) => {
+  const app = createOpenSpeakServer({
+    port: 0,
+    host: '127.0.0.1',
+    adminToken: 'afk-admin-token',
+    usersFilePath: null,
+    afkCheckIntervalMs: 50,
+    afkUnitMs: 120 // 1 "minuto" = 120ms no teste para validar o timer AFK rápido
+  });
+  const { port, url } = await app.start();
+  const wsUrl = `ws://127.0.0.1:${port}/ws`;
+  t.after(async () => app.close());
+
+  const adminReg = await registerUser(url, { username: 'AdminAfk', password: '1234', adminToken: 'afk-admin-token' });
+  const playerReg = await registerUser(url, { username: 'JogadorAfk', password: '1234' });
+
+  const admin = await createClient(wsUrl);
+  const player = await createClient(wsUrl);
+  t.after(async () => {
+    await admin.close();
+    await player.close();
+  });
+
+  admin.send({ type: 'hello', token: adminReg.token });
+  await admin.waitFor((m) => m.type === 'welcome');
+
+  player.send({ type: 'hello', token: playerReg.token });
+  await player.waitFor((m) => m.type === 'welcome');
+
+  // Cria servidor novo do admin para testar AFK limpo
+  admin.send({ type: 'create-server', name: 'Grupo AFK' });
+  const srvSwitched = await admin.waitFor((m) => m.type === 'server-switched');
+  const inviteCode = srvSwitched.activeServer.inviteCode;
+
+  player.send({ type: 'join-server', inviteCode });
+  await player.waitFor((m) => m.type === 'server-switched' && m.activeServerId === srvSwitched.activeServerId);
+
+  // 1. Tentar criar sala manualmente com nome "AFK" ou "afk" é bloqueado
+  admin.send({ type: 'create-channel', name: 'AFK', permanent: true, autoJoin: false });
+  const reservedErr1 = await admin.waitFor((m) => m.type === 'error' && m.code === 'RESERVED_AFK_NAME');
+  assert.equal(reservedErr1.code, 'RESERVED_AFK_NAME');
+
+  admin.send({ type: 'create-channel', name: 'afk', permanent: true, autoJoin: false });
+  const reservedErr2 = await admin.waitFor((m) => m.type === 'error' && m.code === 'RESERVED_AFK_NAME');
+  assert.equal(reservedErr2.code, 'RESERVED_AFK_NAME');
+
+  // 2. Ativar opção de Sala AFK automática cria a sala AFK (isAfk: true, mutedRoom: true)
+  admin.send({
+    type: 'admin-action',
+    action: 'update-server-settings',
+    afkEnabled: true,
+    afkTimeoutMinutes: 1
+  });
+  const stateWithAfk = await admin.waitFor(
+    (m) => m.type === 'state' && m.state.channels.some((c) => c.isAfk && c.name === 'AFK')
+  );
+  const afkCh = stateWithAfk.state.channels.find((c) => c.isAfk);
+  assert.equal(afkCh.mutedRoom, true);
+  assert.equal(afkCh.isAfk, true);
+
+  // 3. Sala AFK pode ser movida para uma categoria, mas não pode ser apagada diretamente
+  const lobbyCat = stateWithAfk.state.channels.find((c) => c.isCategory);
+  assert.ok(lobbyCat);
+  admin.send({ type: 'admin-action', action: 'move-channel', targetChannelId: afkCh.id, parentId: lobbyCat.id });
+  const stateAfkMovedCat = await admin.waitFor(
+    (m) => m.type === 'state' && m.state.channels.some((c) => c.id === afkCh.id && c.parentId === lobbyCat.id)
+  );
+  assert.equal(stateAfkMovedCat.state.channels.find((c) => c.id === afkCh.id)?.parentId, lobbyCat.id);
+
+  admin.send({ type: 'admin-action', action: 'delete-channel', targetChannelId: afkCh.id });
+  const directDelErr = await admin.waitFor((m) => m.type === 'error' && m.code === 'CANNOT_DELETE_AFK_DIRECTLY');
+  assert.equal(directDelErr.code, 'CANNOT_DELETE_AFK_DIRECTLY');
+
+  // 4. Jogador muta microfone -> após timeout AFK é movido automaticamente para a sala AFK!
+  player.send({ type: 'user-state', muted: true });
+  const afkAutoJoin = await player.waitFor(
+    (m) => m.type === 'channel-joined' && m.channelId === afkCh.id && m.afkAutoMoved === true
+  );
+  assert.equal(afkAutoJoin.channelAfk, true);
+  assert.equal(afkAutoJoin.channelMuted, true);
+  assert.equal(afkAutoJoin.afkMinutes, 1);
+
+  // Admin recebeu peer-left com wasMoved: true (silencioso para os outros)
+  const peerLeftEvt = await admin.waitFor((m) => m.type === 'peer-left' && m.wasMoved === true);
+  assert.equal(peerLeftEvt.wasMoved, true);
+
+  // 5. Desativar Sala AFK remove a sala AFK e devolve o jogador para a sala normal
+  admin.send({
+    type: 'admin-action',
+    action: 'update-server-settings',
+    afkEnabled: false,
+    afkTimeoutMinutes: 1
+  });
+  const playerReturned = await player.waitFor(
+    (m) => m.type === 'channel-joined' && m.channelId !== afkCh.id
+  );
+  assert.equal(playerReturned.channelAfk, false);
+  const stateNoAfk = await admin.waitFor(
+    (m) => m.type === 'state' && !m.state.channels.some((c) => c.isAfk)
+  );
+  assert.equal(stateNoAfk.state.channels.some((c) => c.isAfk), false);
+});
