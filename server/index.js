@@ -562,7 +562,7 @@ export function createOpenSpeakServer(overrides = {}) {
   function broadcastServer(serverId, payload, excludeUserId = null) {
     const sid = serverId || DEFAULT_SERVER_ID;
     const serialized = JSON.stringify(payload);
-    for (const uid of roomManager.getServerUserIds(sid)) {
+    for (const uid of roomManager.getServerViewingUserIds(sid)) {
       if (uid === excludeUserId) continue;
       const client = socketsByUserId.get(uid);
       if (client && client.readyState === WebSocket.OPEN) {
@@ -587,7 +587,14 @@ export function createOpenSpeakServer(overrides = {}) {
     broadcastServer(sid, { type: 'state', state: roomManager.getPublicState(sid) });
   }
 
-  function switchUserToServer(ws, uid, username, clientIp, targetServerId, { channelId = null, password = '', notice = '' } = {}) {
+  function switchUserToServer(
+    ws,
+    uid,
+    username,
+    clientIp,
+    targetServerId,
+    { channelId = null, password = '', notice = '', disconnectVoice = false } = {}
+  ) {
     const srv = userStore.getServer(targetServerId);
     if (!srv) {
       sendJson(ws, { type: 'error', code: 'SERVER_NOT_FOUND', message: 'Servidor não encontrado.' });
@@ -619,28 +626,36 @@ export function createOpenSpeakServer(overrides = {}) {
       roleColor: member.roleColor,
       permissions: member.permissions,
       channelId,
-      password
+      password,
+      disconnectVoice
     });
     if (!sw.ok) {
       sendJson(ws, { type: 'error', code: sw.code, message: sw.error });
       return false;
     }
 
-    if (sw.previousChannelId && sw.previousChannelId !== sw.channelId) {
-      broadcastChannel(
-        sw.previousChannelId,
-        { type: 'peer-left', channelId: sw.previousChannelId, userId: uid, nickname: sw.user.nickname },
-        uid
-      );
+    if (sw.voiceChanged) {
+      if (sw.previousChannelId && sw.previousChannelId !== sw.channelId) {
+        broadcastChannel(
+          sw.previousChannelId,
+          { type: 'peer-left', channelId: sw.previousChannelId, userId: uid, nickname: sw.user.nickname },
+          uid
+        );
+      }
+      if (sw.channelId) {
+        broadcastChannel(
+          sw.channelId,
+          { type: 'peer-joined', channelId: sw.channelId, user: sw.user },
+          uid
+        );
+      }
     }
-    broadcastChannel(
-      sw.channelId,
-      { type: 'peer-joined', channelId: sw.channelId, user: sw.user },
-      uid
-    );
 
     if (sw.previousServerId && sw.previousServerId !== targetServerId) {
       broadcastState(sw.previousServerId);
+    }
+    if (sw.previousVoiceServerId && sw.previousVoiceServerId !== targetServerId && sw.previousVoiceServerId !== sw.previousServerId) {
+      broadcastState(sw.previousVoiceServerId);
     }
     broadcastState(targetServerId);
 
@@ -659,6 +674,8 @@ export function createOpenSpeakServer(overrides = {}) {
       permissions: member.permissions
     };
 
+    const voiceSrv = sw.voiceServerId ? userStore.getServer(sw.voiceServerId) : null;
+
     sendJson(ws, {
       type: 'server-switched',
       activeServerId: targetServerId,
@@ -669,8 +686,11 @@ export function createOpenSpeakServer(overrides = {}) {
       roleColor: member.roleColor,
       permissions: member.permissions,
       serverRoles: userStore.listServerRoles(targetServerId),
-      currentChannelId: sw.channelId,
-      channelName: sw.channelName,
+      voiceChanged: Boolean(sw.voiceChanged),
+      voiceServerId: sw.voiceServerId || null,
+      voiceServerName: voiceSrv?.name || '',
+      currentChannelId: sw.channelId || null,
+      channelName: sw.channelName || null,
       channelMuted: Boolean(sw.channelMuted),
       channelAfk: Boolean(sw.channelAfk),
       peers: sw.peers,
@@ -825,7 +845,10 @@ export function createOpenSpeakServer(overrides = {}) {
             servers: userServers,
             serverName: activeSrv.name,
             iceServers: config.iceServers,
-            currentChannelId: joined.channelId,
+            voiceServerId: joined.voiceServerId || null,
+            voiceServerName: joined.voiceServerId ? activeSrv.name : '',
+            currentChannelId: joined.channelId || null,
+            channelName: joined.channelName || null,
             channelMuted: Boolean(joined.channelMuted),
             channelAfk: Boolean(joined.channelAfk),
             peers: joined.peers,
@@ -837,11 +860,13 @@ export function createOpenSpeakServer(overrides = {}) {
             state: roomManager.getPublicState(activeServerId)
           });
 
-          broadcastChannel(
-            joined.channelId,
-            { type: 'peer-joined', channelId: joined.channelId, user: joined.user },
-            userId
-          );
+          if (joined.channelId) {
+            broadcastChannel(
+              joined.channelId,
+              { type: 'peer-joined', channelId: joined.channelId, user: joined.user },
+              userId
+            );
+          }
           broadcastState(activeServerId);
         }
         return;
@@ -933,9 +958,22 @@ export function createOpenSpeakServer(overrides = {}) {
           }
           if (actor.serverId === targetServerId) {
             switchUserToServer(ws, userId, actor.username, clientIp, DEFAULT_SERVER_ID, {
+              disconnectVoice: actor.voiceServerId === targetServerId,
               notice: 'Você saiu do servidor.'
             });
           } else {
+            if (actor.voiceServerId === targetServerId) {
+              const left = roomManager.leaveChannel(userId);
+              if (left.ok && left.previousChannelId) {
+                broadcastChannel(
+                  left.previousChannelId,
+                  { type: 'peer-left', channelId: left.previousChannelId, userId, nickname: actor.nickname },
+                  userId
+                );
+                broadcastState(targetServerId);
+                sendJson(ws, { type: 'channel-left', previousChannelId: left.previousChannelId });
+              }
+            }
             sendJson(ws, { type: 'servers-list', servers: userStore.getUserServers(actor.username) });
           }
           break;
@@ -976,9 +1014,22 @@ export function createOpenSpeakServer(overrides = {}) {
           for (const uid of affectedIds) {
             const u = roomManager.getUser(uid);
             const sock = socketsByUserId.get(uid);
-            if (u && sock) {
+            if (!u || !sock) continue;
+            if (u.serverId === targetServerId) {
               switchUserToServer(sock, uid, u.username, roomManager.getUserIp(uid) || 'unknown', DEFAULT_SERVER_ID, {
+                disconnectVoice: u.voiceServerId === targetServerId,
                 notice: `O servidor "${srvName}" foi excluído por ${actor.nickname}.`
+              });
+            } else if (u.voiceServerId === targetServerId) {
+              const left = roomManager.leaveChannel(uid);
+              sendJson(sock, {
+                type: 'channel-left',
+                previousChannelId: left.previousChannelId,
+                notice: `O servidor "${srvName}" foi excluído por ${actor.nickname}.`
+              });
+              sendJson(sock, {
+                type: 'servers-list',
+                servers: userStore.getUserServers(u.username)
               });
             }
           }
@@ -1059,7 +1110,6 @@ export function createOpenSpeakServer(overrides = {}) {
         }
 
         case 'join-channel': {
-          const actor = roomManager.getUser(userId);
           const result = roomManager.joinChannel(userId, msg.channelId, msg.password);
           if (!result.ok) {
             sendJson(ws, { type: 'error', code: result.code, message: result.error, channelId: msg.channelId });
@@ -1068,11 +1118,13 @@ export function createOpenSpeakServer(overrides = {}) {
 
           if (!result.alreadyInChannel) {
             const joiningUser = roomManager.getUser(userId);
-            broadcastChannel(
-              result.previousChannelId,
-              { type: 'peer-left', channelId: result.previousChannelId, userId, nickname: joiningUser?.nickname || '' },
-              userId
-            );
+            if (result.previousChannelId) {
+              broadcastChannel(
+                result.previousChannelId,
+                { type: 'peer-left', channelId: result.previousChannelId, userId, nickname: joiningUser?.nickname || '' },
+                userId
+              );
+            }
             broadcastChannel(
               result.channelId,
               { type: 'peer-joined', channelId: result.channelId, user: joiningUser },
@@ -1080,15 +1132,43 @@ export function createOpenSpeakServer(overrides = {}) {
             );
           }
 
-          broadcastState(actor?.serverId || DEFAULT_SERVER_ID);
+          if (result.previousVoiceServerId && result.previousVoiceServerId !== result.voiceServerId) {
+            broadcastState(result.previousVoiceServerId);
+          }
+          broadcastState(result.voiceServerId || DEFAULT_SERVER_ID);
+
+          const voiceSrv = userStore.getServer(result.voiceServerId || DEFAULT_SERVER_ID);
           sendJson(ws, {
             type: 'channel-joined',
+            voiceServerId: result.voiceServerId || DEFAULT_SERVER_ID,
+            voiceServerName: voiceSrv?.name || '',
             channelId: result.channelId,
             channelName: roomManager.channels.get(result.channelId)?.name || result.channelId,
             channelMuted: Boolean(result.channelMuted),
             channelAfk: Boolean(result.channelAfk),
             peers: result.peers,
             messages: result.messages
+          });
+          break;
+        }
+
+        case 'leave-channel': {
+          const actor = roomManager.getUser(userId);
+          const res = roomManager.leaveChannel(userId);
+          if (!res.ok) return;
+          if (res.previousChannelId) {
+            broadcastChannel(
+              res.previousChannelId,
+              { type: 'peer-left', channelId: res.previousChannelId, userId, nickname: actor?.nickname || '' },
+              userId
+            );
+          }
+          if (res.previousVoiceServerId) {
+            broadcastState(res.previousVoiceServerId);
+          }
+          sendJson(ws, {
+            type: 'channel-left',
+            previousChannelId: res.previousChannelId || null
           });
           break;
         }
@@ -1134,14 +1214,22 @@ export function createOpenSpeakServer(overrides = {}) {
             const joinRes = roomManager.joinChannel(userId, created.channel.id, msg.password);
             if (joinRes.ok && !joinRes.alreadyInChannel) {
               const creatorUser = roomManager.getUser(userId);
-              broadcastChannel(
-                joinRes.previousChannelId,
-                { type: 'peer-left', channelId: joinRes.previousChannelId, userId, nickname: creatorUser?.nickname || '' },
-                userId
-              );
+              if (joinRes.previousChannelId) {
+                broadcastChannel(
+                  joinRes.previousChannelId,
+                  { type: 'peer-left', channelId: joinRes.previousChannelId, userId, nickname: creatorUser?.nickname || '' },
+                  userId
+                );
+              }
+              if (joinRes.previousVoiceServerId && joinRes.previousVoiceServerId !== sid) {
+                broadcastState(joinRes.previousVoiceServerId);
+              }
               broadcastState(sid);
+              const voiceSrv = userStore.getServer(sid);
               sendJson(ws, {
                 type: 'channel-joined',
+                voiceServerId: sid,
+                voiceServerName: voiceSrv?.name || '',
                 channelId: joinRes.channelId,
                 channelName: created.channel.name,
                 channelMuted: Boolean(joinRes.channelMuted),
@@ -1159,20 +1247,23 @@ export function createOpenSpeakServer(overrides = {}) {
           const updated = roomManager.updateUserState(userId, msg);
           if (!updated || !prev) return;
 
-          const sid = updated.serverId || DEFAULT_SERVER_ID;
+          const voiceSid = updated.voiceServerId || updated.serverId || DEFAULT_SERVER_ID;
           const onlySpeakingChanged =
             prev.muted === updated.muted &&
             prev.deafened === updated.deafened &&
             prev.speaking !== updated.speaking;
 
           if (onlySpeakingChanged) {
-            broadcastServer(sid, {
+            broadcastServer(voiceSid, {
               type: 'speaking',
               userId,
               speaking: updated.speaking
             });
           } else {
-            broadcastState(sid);
+            broadcastState(voiceSid);
+            if (updated.serverId && updated.serverId !== voiceSid) {
+              broadcastState(updated.serverId);
+            }
           }
           break;
         }
@@ -1342,7 +1433,7 @@ export function createOpenSpeakServer(overrides = {}) {
             const targetId = msg.targetUserId;
             const targetChannelId = msg.targetChannelId;
             const targetUser = roomManager.getUser(targetId);
-            if (!targetUser || targetUser.serverId !== sid) {
+            if (!targetUser || (targetUser.serverId !== sid && targetUser.voiceServerId !== sid)) {
               sendJson(ws, { type: 'error', code: 'USER_NOT_FOUND', message: 'Usuário não encontrado neste servidor.' });
               return;
             }
@@ -1354,34 +1445,45 @@ export function createOpenSpeakServer(overrides = {}) {
               });
               return;
             }
-            const moveRes = roomManager.joinChannel(targetId, targetChannelId, '', { bypassPassword: true });
+            const moveRes = roomManager.joinChannel(targetId, targetChannelId, '', {
+              bypassPassword: true,
+              allowedServerId: sid
+            });
             if (!moveRes.ok) {
               sendJson(ws, { type: 'error', code: moveRes.code, message: moveRes.error });
               return;
             }
             if (!moveRes.alreadyInChannel) {
               const movedUser = roomManager.getUser(targetId);
-              broadcastChannel(
-                moveRes.previousChannelId,
-                {
-                  type: 'peer-left',
-                  channelId: moveRes.previousChannelId,
-                  userId: targetId,
-                  nickname: movedUser?.nickname || targetUser.nickname,
-                  wasMoved: true
-                },
-                targetId
-              );
+              if (moveRes.previousChannelId) {
+                broadcastChannel(
+                  moveRes.previousChannelId,
+                  {
+                    type: 'peer-left',
+                    channelId: moveRes.previousChannelId,
+                    userId: targetId,
+                    nickname: movedUser?.nickname || targetUser.nickname,
+                    wasMoved: true
+                  },
+                  targetId
+                );
+              }
               broadcastChannel(
                 moveRes.channelId,
                 { type: 'peer-joined', channelId: moveRes.channelId, user: movedUser, wasMoved: true },
                 targetId
               );
+              if (moveRes.previousVoiceServerId && moveRes.previousVoiceServerId !== sid) {
+                broadcastState(moveRes.previousVoiceServerId);
+              }
               broadcastState(sid);
               const targetWs = socketsByUserId.get(targetId);
+              const voiceSrv = userStore.getServer(sid);
               if (targetWs) {
                 sendJson(targetWs, {
                   type: 'channel-joined',
+                  voiceServerId: sid,
+                  voiceServerName: voiceSrv?.name || '',
                   channelId: moveRes.channelId,
                   channelName: roomManager.channels.get(moveRes.channelId)?.name || moveRes.channelId,
                   channelMuted: Boolean(moveRes.channelMuted),
@@ -1406,7 +1508,7 @@ export function createOpenSpeakServer(overrides = {}) {
             }
             const targetId = msg.targetUserId;
             const targetUser = roomManager.getUser(targetId);
-            if (!targetUser || targetUser.serverId !== sid) {
+            if (!targetUser || (targetUser.serverId !== sid && targetUser.voiceServerId !== sid)) {
               sendJson(ws, { type: 'error', code: 'USER_NOT_FOUND', message: 'Usuário não encontrado neste servidor.' });
               return;
             }
@@ -1448,7 +1550,7 @@ export function createOpenSpeakServer(overrides = {}) {
             }
             const targetWs = socketsByUserId.get(targetId);
             const targetUser = roomManager.getUser(targetId);
-            if (!targetWs || !targetUser || targetUser.serverId !== sid) {
+            if (!targetWs || !targetUser || (targetUser.serverId !== sid && targetUser.voiceServerId !== sid)) {
               sendJson(ws, { type: 'error', code: 'USER_NOT_FOUND', message: 'Usuário não encontrado neste servidor.' });
               return;
             }
@@ -1470,6 +1572,7 @@ export function createOpenSpeakServer(overrides = {}) {
               targetWs.close(4001, 'Kicked');
             } else {
               switchUserToServer(targetWs, targetId, targetUser.username, roomManager.getUserIp(targetId) || 'unknown', DEFAULT_SERVER_ID, {
+                disconnectVoice: targetUser.voiceServerId === sid,
                 notice: `Você foi kickado do servidor por ${actor.nickname}: ${reason}`
               });
             }
@@ -1492,7 +1595,7 @@ export function createOpenSpeakServer(overrides = {}) {
             }
             const targetUser = roomManager.getUser(targetId);
             const targetIp = roomManager.getUserIp(targetId);
-            if (!targetUser || !targetIp || targetUser.serverId !== sid) {
+            if (!targetUser || !targetIp || (targetUser.serverId !== sid && targetUser.voiceServerId !== sid)) {
               sendJson(ws, { type: 'error', code: 'USER_NOT_FOUND', message: 'Usuário não encontrado neste servidor.' });
               return;
             }
@@ -1526,6 +1629,7 @@ export function createOpenSpeakServer(overrides = {}) {
                   sock.close(4003, 'Banned by admin');
                 } else {
                   switchUserToServer(sock, uid, u.username, targetIp, DEFAULT_SERVER_ID, {
+                    disconnectVoice: u.voiceServerId === sid,
                     notice: `Você foi banido do servidor por ${actor.nickname}: ${reason}`
                   });
                 }
@@ -2214,13 +2318,18 @@ export function createOpenSpeakServer(overrides = {}) {
         if (isMainModule) {
           console.log(`[-] ${removed.user.nickname} desconectou (code=${code})`);
         }
-        broadcastChannel(removed.previousChannelId, {
-          type: 'peer-left',
-          channelId: removed.previousChannelId,
-          userId,
-          nickname: removed.user.nickname
-        });
+        if (removed.previousChannelId) {
+          broadcastChannel(removed.previousChannelId, {
+            type: 'peer-left',
+            channelId: removed.previousChannelId,
+            userId,
+            nickname: removed.user.nickname
+          });
+        }
         broadcastState(removed.serverId);
+        if (removed.voiceServerId && removed.voiceServerId !== removed.serverId) {
+          broadcastState(removed.voiceServerId);
+        }
       }
     });
   });
@@ -2249,8 +2358,9 @@ export function createOpenSpeakServer(overrides = {}) {
   const afkCheckInterval = setInterval(() => {
     const now = Date.now();
     for (const user of roomManager.users.values()) {
+      if (!user.channelId || !user.voiceServerId) continue;
       if (!(user.muted || user.deafened) || !user.afkSince) continue;
-      const sid = user.serverId || DEFAULT_SERVER_ID;
+      const sid = user.voiceServerId;
       const srv = userStore.getServer(sid);
       if (!srv || !srv.afkEnabled || !srv.afkChannelId) continue;
       if (user.channelId === srv.afkChannelId) continue;
@@ -2261,21 +2371,26 @@ export function createOpenSpeakServer(overrides = {}) {
       const afkCh = roomManager.channels.get(srv.afkChannelId);
       if (!afkCh || (afkCh.serverId || DEFAULT_SERVER_ID) !== sid || afkCh.isCategory) continue;
 
-      const moveRes = roomManager.joinChannel(user.id, afkCh.id, '', { bypassPassword: true });
+      const moveRes = roomManager.joinChannel(user.id, afkCh.id, '', {
+        bypassPassword: true,
+        allowedServerId: sid
+      });
       if (!moveRes.ok || moveRes.alreadyInChannel) continue;
 
       const movedUser = roomManager.getUser(user.id);
-      broadcastChannel(
-        moveRes.previousChannelId,
-        {
-          type: 'peer-left',
-          channelId: moveRes.previousChannelId,
-          userId: user.id,
-          nickname: movedUser?.nickname || user.nickname,
-          wasMoved: true
-        },
-        user.id
-      );
+      if (moveRes.previousChannelId) {
+        broadcastChannel(
+          moveRes.previousChannelId,
+          {
+            type: 'peer-left',
+            channelId: moveRes.previousChannelId,
+            userId: user.id,
+            nickname: movedUser?.nickname || user.nickname,
+            wasMoved: true
+          },
+          user.id
+        );
+      }
       broadcastChannel(
         moveRes.channelId,
         { type: 'peer-joined', channelId: moveRes.channelId, user: movedUser, wasMoved: true },
@@ -2287,6 +2402,8 @@ export function createOpenSpeakServer(overrides = {}) {
       if (targetWs) {
         sendJson(targetWs, {
           type: 'channel-joined',
+          voiceServerId: sid,
+          voiceServerName: srv.name,
           channelId: moveRes.channelId,
           channelName: afkCh.name,
           channelMuted: true,

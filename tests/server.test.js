@@ -177,12 +177,20 @@ test('Open Speak: cadastro, login, WASM, canais com senha, chat e sinalização 
 
   alice.send({ type: 'hello', token: aliceReg.token });
   const aliceWelcome = await alice.waitFor((m) => m.type === 'welcome');
-  assert.equal(aliceWelcome.currentChannelId, 'lobby');
+  assert.equal(aliceWelcome.currentChannelId, null);
   assert.equal(aliceWelcome.username, 'Alice');
+
+  // Alice clica em Lobby para conectar na voz
+  alice.send({ type: 'join-channel', channelId: 'lobby' });
+  await alice.waitFor((m) => m.type === 'channel-joined' && m.channelId === 'lobby');
 
   bob.send({ type: 'hello', token: bobLogin.token });
   const bobWelcome = await bob.waitFor((m) => m.type === 'welcome');
-  assert.deepEqual(bobWelcome.peers, [aliceWelcome.userId]);
+  assert.equal(bobWelcome.currentChannelId, null);
+
+  bob.send({ type: 'join-channel', channelId: 'lobby' });
+  const bobJoinedLobby = await bob.waitFor((m) => m.type === 'channel-joined' && m.channelId === 'lobby');
+  assert.deepEqual(bobJoinedLobby.peers, [aliceWelcome.userId]);
 
   // 4. Sinalização WebRTC dentro do mesmo canal
   bob.send({
@@ -594,8 +602,10 @@ test('Open Speak v2.0: servidores individuais estilo Discord, convites, isolamen
   // Maria (no servidor main) NÃO vê a categoria do servidor do João
   await maria.expectNoMessage((m) => m.type === 'state' && m.state.channels.some((c) => c.name === 'Counter-Strike'), 120);
 
-  // 3b. João tenta apagar o Lobby enquanto ele é a ÚNICA sala -> retorna LAST_ROOM
-  const customLobbyId = joaoSwitched.currentChannelId;
+  // 3b. João entra na sala Lobby criada e tenta apagar enquanto ela é a ÚNICA sala -> retorna LAST_ROOM
+  const customLobbyId = initLobbyRoom.id;
+  joao.send({ type: 'join-channel', channelId: customLobbyId });
+  await joao.waitFor((m) => m.type === 'channel-joined' && m.channelId === customLobbyId);
   joao.send({ type: 'admin-action', action: 'delete-channel', targetChannelId: customLobbyId });
   const lastRoomErr = await joao.waitFor((m) => m.type === 'error' && m.code === 'LAST_ROOM');
   assert.equal(lastRoomErr.code, 'LAST_ROOM');
@@ -621,13 +631,17 @@ test('Open Speak v2.0: servidores individuais estilo Discord, convites, isolamen
   );
   assert.equal(joaoMovedFallback.channelName, 'Espera AFK');
 
-  // 4. Maria entra no servidor do João usando o link de convite completo (cai direto na sala restante "Espera AFK")
+  // 4. Maria entra no servidor do João usando o link de convite completo (visualiza primeiro sem auto-entrar na sala)
   maria.send({ type: 'join-server', inviteCode: `${url}/join?convite=${inviteCode}` });
   const mariaJoined = await maria.waitFor((m) => m.type === 'server-switched' && m.activeServerId === joaoSwitched.activeServerId);
   assert.equal(mariaJoined.role, 'user');
-  assert.equal(mariaJoined.currentChannelId, afkRoom.id);
+  assert.equal(mariaJoined.currentChannelId, null);
   assert.ok(mariaJoined.state.channels.some((c) => c.name === 'Counter-Strike'));
   assert.equal(mariaJoined.state.channels.some((c) => c.id === customLobbyId), false);
+
+  // Maria clica para entrar na sala "Espera AFK"
+  maria.send({ type: 'join-channel', channelId: afkRoom.id });
+  await maria.waitFor((m) => m.type === 'channel-joined' && m.channelId === afkRoom.id);
 
   // 4b. João edita "Espera AFK" para virar "Sala Silenciosa" + Sala Mutada (mic bloqueado)
   joao.send({
@@ -827,7 +841,12 @@ test('Open Speak v2.3: Sala AFK automática, bloqueio de nome reservado, mover e
   const inviteCode = srvSwitched.activeServer.inviteCode;
 
   player.send({ type: 'join-server', inviteCode });
-  await player.waitFor((m) => m.type === 'server-switched' && m.activeServerId === srvSwitched.activeServerId);
+  const playerSw = await player.waitFor((m) => m.type === 'server-switched' && m.activeServerId === srvSwitched.activeServerId);
+  const groupLobby = playerSw.state.channels.find((c) => !c.isCategory);
+  player.send({ type: 'join-channel', channelId: groupLobby.id });
+  await player.waitFor((m) => m.type === 'channel-joined' && m.channelId === groupLobby.id);
+  admin.send({ type: 'join-channel', channelId: groupLobby.id });
+  await admin.waitFor((m) => m.type === 'channel-joined' && m.channelId === groupLobby.id);
 
   // 1. Tentar criar sala manualmente com nome "AFK" ou "afk" é bloqueado
   admin.send({ type: 'create-channel', name: 'AFK', permanent: true, autoJoin: false });
@@ -893,4 +912,67 @@ test('Open Speak v2.3: Sala AFK automática, bloqueio de nome reservado, mover e
     (m) => m.type === 'state' && !m.state.channels.some((c) => c.isAfk)
   );
   assert.equal(stateNoAfk.state.channels.some((c) => c.isAfk), false);
+});
+
+test('Open Speak v2.4: navegar entre grupos sem sair da sala atual e entrar apenas ao clicar na sala', async (t) => {
+  const app = createOpenSpeakServer({
+    port: 0,
+    host: '127.0.0.1',
+    adminToken: 'browse-admin',
+    usersFilePath: null
+  });
+  const { port, url } = await app.start();
+  const wsUrl = `ws://127.0.0.1:${port}/ws`;
+  t.after(async () => app.close());
+
+  const u1Reg = await registerUser(url, { username: 'Navegador1', password: '1234' });
+  const u2Reg = await registerUser(url, { username: 'AmigoSala', password: '1234' });
+
+  const u1 = await createClient(wsUrl);
+  const u2 = await createClient(wsUrl);
+  t.after(async () => {
+    await u1.close();
+    await u2.close();
+  });
+
+  // 1. Ao abrir o app, NÃO conecta automaticamente em nenhuma sala
+  u1.send({ type: 'hello', token: u1Reg.token });
+  const u1Welcome = await u1.waitFor((m) => m.type === 'welcome');
+  assert.equal(u1Welcome.currentChannelId, null);
+  assert.equal(u1Welcome.voiceServerId, null);
+
+  u2.send({ type: 'hello', token: u2Reg.token });
+  const u2Welcome = await u2.waitFor((m) => m.type === 'welcome');
+  assert.equal(u2Welcome.currentChannelId, null);
+
+  // 2. Ambos clicam em Lobby no servidor principal para conectar na voz
+  u1.send({ type: 'join-channel', channelId: 'lobby' });
+  await u1.waitFor((m) => m.type === 'channel-joined' && m.channelId === 'lobby');
+  u2.send({ type: 'join-channel', channelId: 'lobby' });
+  await u2.waitFor((m) => m.type === 'channel-joined' && m.channelId === 'lobby');
+
+  // 3. u1 cria outro servidor -> muda a visualização para ver o novo servidor SEM desconectar do Lobby de 'main'!
+  u1.send({ type: 'create-server', name: 'Grupo Espiada' });
+  const swB = await u1.waitFor((m) => m.type === 'server-switched');
+  assert.equal(swB.voiceChanged, false);
+  assert.equal(swB.activeServerId !== 'main', true);
+  assert.equal(swB.voiceServerId, 'main');
+  assert.equal(swB.currentChannelId, 'lobby');
+
+  // u2 (no Lobby de 'main') NÃO recebeu peer-left! u1 continua na call!
+  await u2.expectNoMessage((m) => m.type === 'peer-left' && m.userId === u1Welcome.userId, 120);
+
+  // 4. u1 agora clica na sala Lobby do novo servidor -> SÓ AGORA sai de 'main' e conecta no novo servidor!
+  const bLobby = swB.state.channels.find((c) => !c.isCategory);
+  u1.send({ type: 'join-channel', channelId: bLobby.id });
+  const u1JoinedB = await u1.waitFor((m) => m.type === 'channel-joined' && m.channelId === bLobby.id);
+  assert.equal(u1JoinedB.voiceServerId, swB.activeServerId);
+
+  const u2SawLeave = await u2.waitFor((m) => m.type === 'peer-left' && m.userId === u1Welcome.userId);
+  assert.equal(u2SawLeave.channelId, 'lobby');
+
+  // 5. u1 pode desconectar da sala de voz sem sair do app (leave-channel)
+  u1.send({ type: 'leave-channel' });
+  const u1Left = await u1.waitFor((m) => m.type === 'channel-left');
+  assert.equal(u1Left.previousChannelId, bLobby.id);
 });

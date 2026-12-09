@@ -75,6 +75,15 @@
 
         <div id="channel-tree" class="channel-tree" role="tree" aria-label="Árvore de canais"></div>
 
+        <!-- Barra de Chamada de Voz Ativa (mostra em qual servidor/sala você está conectado) -->
+        <div id="active-voice-bar" class="active-voice-bar hidden">
+          <button type="button" id="btn-jump-voice-server" class="active-voice-info" title="Ir para o servidor onde você está em chamada">
+            <span class="active-voice-dot"></span>
+            <span id="active-voice-label" class="active-voice-label">Em voz</span>
+          </button>
+          <button type="button" id="btn-leave-voice" class="btn-leave-voice" title="Desconectar da sala de voz (sem sair do app)">✕</button>
+        </div>
+
         <!-- Dock de Controles de Voz -->
         <div class="voice-dock">
           <div class="voice-dock-info">
@@ -205,7 +214,7 @@
         <span id="telemetry-cpu" class="telemetry-item" title="Uso de CPU do sistema">CPU: --%</span>
         <span id="telemetry-ram" class="telemetry-item" title="Uso de Memória RAM">RAM: --</span>
       </div>
-      <span class="telemetry-brand">Open Speak v2.3.0</span>
+      <span class="telemetry-brand">Open Speak v2.4.0</span>
     </footer>
   </div>
 
@@ -505,6 +514,28 @@
     </div>
   </div>
 
+  <!-- Modal: Aviso de Nome AFK Reservado -->
+  <div id="modal-afk-reserved" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Nome "AFK" Reservado</h3>
+        <button class="btn-close" data-close-modal="modal-afk-reserved" aria-label="Fechar">&times;</button>
+      </div>
+      <div class="form-stack">
+        <p class="muted-text" style="font-size: 13.5px; line-height: 1.5;">
+          Não é possível criar ou renomear uma sala manualmente com o nome <strong>AFK</strong>.
+        </p>
+        <p class="hint-text">
+          Para criar a sala AFK, abra <strong>⚙ Admin do Grupo → Configurações</strong> e ative a opção <strong>Sala AFK automática</strong>.
+        </p>
+        <div class="modal-actions">
+          <button type="button" id="btn-go-afk-settings" class="btn-secondary hidden">Ir para Configurações</button>
+          <button type="button" class="btn-primary" data-close-modal="modal-afk-reserved">Fechar</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Modal: Visualizador de Imagem (Lightbox) -->
   <div id="modal-media-viewer" class="modal-backdrop hidden">
     <div class="media-lightbox">
@@ -791,7 +822,7 @@
           </div>
           <div class="row-between">
             <span class="muted-text">Versão</span>
-            <span class="mono-badge">v2.3.0</span>
+            <span class="mono-badge">v2.4.0</span>
           </div>
         </div>
 
@@ -942,6 +973,6 @@
   <!-- Toast de Notificação -->
   <div id="toast" class="toast hidden" role="status"></div>
 
-  <script type="module" src="/js/app.js?v=20"></script>
+  <script type="module" src="/js/app.js?v=21"></script>
 </body>
 </html>

@@ -8,6 +8,11 @@
 
 ---
 
+## Concluído (`v2.4.0`)
+- [x] **Navegar entre servidores sem desconectar da sala atual + entrar na voz apenas ao clicar na sala:** ao abrir o app ou clicar em outro grupo na barra lateral, você visualiza as salas e quem está online em cada uma sem sair da sua call ativa; só conecta na voz ao clicar em uma sala.
+- [x] **Indicador de chamada ativa + botão desconectar da voz (`✕`):** barra acima do dock de voz mostrando em qual grupo/sala você está conectado (com clique para voltar ao grupo e botão para sair apenas da call) + indicador verde no ícone do servidor na barra lateral.
+- [x] **Janelinha de aviso para nome `"AFK"` reservado:** modal explicativo orientando a ativar a **Sala AFK automática** nas **Configurações do Grupo** (com botão direto para abrir as configurações).
+
 ## Concluído (`v2.3.0`)
 - [x] **Sala AFK automática nas Configurações do Grupo:** nova aba **`Configurações`** no Admin do Grupo para ativar/desativar a sala **AFK** automática e escolher o tempo em minutos. Ao ativar, a sala **AFK** é criada automaticamente com **microfone e áudio bloqueados** (não podem ser desmutados lá dentro), pode ser movida entre categorias, e criar salas manuais com o nome `"AFK"` fica bloqueado.
 - [x] **Detecção automática de inatividade (AFK):** usuários que ficarem com o microfone ou áudio mutado pelo tempo configurado são movidos automaticamente para a sala AFK com anúncio de voz **`"Você foi movido para a sala AFK"`** + janelinha de alerta com botão **Fechar**.

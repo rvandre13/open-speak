@@ -1,5 +1,5 @@
-import { AudioEngine } from './audio.js?v=20';
-import { RtcManager } from './rtc.js?v=20';
+import { AudioEngine } from './audio.js?v=21';
+import { RtcManager } from './rtc.js?v=21';
 
 const PREFS_KEY = 'openspeak_prefs_v1';
 const AUDIO_MIGRATION_VERSION = 3;
@@ -282,6 +282,10 @@ const el = {
   serverRailList: document.getElementById('server-rail-list'),
   btnAddServer: document.getElementById('btn-add-server'),
   channelTree: document.getElementById('channel-tree'),
+  activeVoiceBar: document.getElementById('active-voice-bar'),
+  btnJumpVoiceServer: document.getElementById('btn-jump-voice-server'),
+  activeVoiceLabel: document.getElementById('active-voice-label'),
+  btnLeaveVoice: document.getElementById('btn-leave-voice'),
   btnNewCategory: document.getElementById('btn-new-category'),
   btnNewChannel: document.getElementById('btn-new-channel'),
 
@@ -382,6 +386,9 @@ const el = {
 
   modalAfkMoved: document.getElementById('modal-afk-moved'),
   afkMovedMessage: document.getElementById('afk-moved-message'),
+
+  modalAfkReserved: document.getElementById('modal-afk-reserved'),
+  btnGoAfkSettings: document.getElementById('btn-go-afk-settings'),
 
   modalMediaViewer: document.getElementById('modal-media-viewer'),
   mediaViewerImg: document.getElementById('media-viewer-img'),
@@ -527,6 +534,9 @@ const state = {
   serverRoles: [],
   newRoleColor: '#a855f7',
   currentChannelId: null,
+  voiceServerId: null,
+  voiceServerName: '',
+  voiceChannelName: '',
   serverState: { channels: [], totalUsers: 0 },
   collapsedCategories: new Set(),
   renamingCategoryId: null,
@@ -1015,10 +1025,10 @@ function showToast(message, isError = false) {
 function setConnectionUi(status, label) {
   el.connectionPill.className = `status-pill ${status}`;
   el.connectionText.textContent = label;
-  const enabled = status === 'online';
-  el.chatInput.disabled = !enabled;
-  el.btnChatSend.disabled = !enabled;
-  if (el.btnAttachMedia) el.btnAttachMedia.disabled = !enabled;
+  const chatEnabled = status === 'online' && Boolean(state.currentChannelId);
+  el.chatInput.disabled = !chatEnabled;
+  el.btnChatSend.disabled = !chatEnabled;
+  if (el.btnAttachMedia) el.btnAttachMedia.disabled = !chatEnabled;
 }
 
 function sendWs(payload) {
@@ -1203,6 +1213,34 @@ function openAfkMovedModal(minutes = 10) {
   openModal('modal-afk-moved');
 }
 
+function openAfkReservedModal() {
+  if (el.btnGoAfkSettings) {
+    el.btnGoAfkSettings.classList.toggle('hidden', state.role !== 'admin');
+  }
+  openModal('modal-afk-reserved');
+}
+
+function renderActiveVoiceBar() {
+  if (!el.activeVoiceBar || !el.activeVoiceLabel) return;
+  const inVoice = Boolean(state.connected && state.currentChannelId);
+  el.activeVoiceBar.classList.toggle('hidden', !inVoice);
+  if (!inVoice) return;
+
+  const sameServer = !state.voiceServerId || state.voiceServerId === state.activeServerId;
+  const chObj = sameServer ? findChannelById(state.currentChannelId) : null;
+  const chName = chObj?.name || state.voiceChannelName || state.currentChannelId;
+  state.voiceChannelName = chName;
+
+  if (sameServer) {
+    el.activeVoiceLabel.textContent = `Em voz: #${chName}`;
+    el.btnJumpVoiceServer.title = `Conectado em #${chName}`;
+  } else {
+    const srvName = state.voiceServerName || 'outro grupo';
+    el.activeVoiceLabel.textContent = `Em voz: ${srvName} › #${chName}`;
+    el.btnJumpVoiceServer.title = `Clique para voltar ao grupo "${srvName}"`;
+  }
+}
+
 function syncServerSettingsForm() {
   const srv = state.activeServer;
   if (el.checkServerAfkEnabled) {
@@ -1224,7 +1262,8 @@ function renderServerRail() {
 
   for (const srv of state.servers) {
     const wrap = document.createElement('div');
-    wrap.className = `server-rail-item${srv.id === state.activeServerId ? ' active' : ''}`;
+    const isVoiceSrv = Boolean(state.currentChannelId && state.voiceServerId === srv.id);
+    wrap.className = `server-rail-item${srv.id === state.activeServerId ? ' active' : ''}${isVoiceSrv ? ' in-voice' : ''}`;
 
     const btn = document.createElement('button');
     btn.type = 'button';
@@ -1437,13 +1476,15 @@ function connectWebSocket() {
   ws.onopen = () => {
     acquireTabLock();
     const pendingInvite = INITIAL_INVITE_CODE;
+    const pendingChannel = INITIAL_CHANNEL_ID;
     INITIAL_INVITE_CODE = null;
+    INITIAL_CHANNEL_ID = null;
     sendWs({
       type: 'hello',
       token: state.authToken,
       inviteCode: pendingInvite || undefined,
       serverId: pendingInvite ? undefined : prefs.lastServerByOrigin?.[state.serverOrigin] || undefined,
-      channelId: state.currentChannelId || INITIAL_CHANNEL_ID
+      channelId: state.currentChannelId || pendingChannel || undefined
     });
     startPingLoop();
   };
@@ -1472,7 +1513,10 @@ function connectWebSocket() {
         state.servers = Array.isArray(msg.servers) ? msg.servers : [];
         state.createdAt = msg.createdAt || null;
         if (msg.storageType) updateStorageBadge(msg.storageType);
-        state.currentChannelId = msg.currentChannelId;
+        state.currentChannelId = msg.currentChannelId || null;
+        state.voiceServerId = msg.voiceServerId || null;
+        state.voiceServerName = msg.voiceServerName || '';
+        state.voiceChannelName = msg.channelName || '';
         state.serverState = msg.state;
         audio.setServerMuted(false);
         audio.setChannelAfk(Boolean(msg.channelAfk));
@@ -1496,13 +1540,18 @@ function connectWebSocket() {
         syncAdminButton();
         syncActiveServerInviteUi();
         syncVoiceButtons();
+        renderActiveVoiceBar();
         renderServerRail();
 
         renderChannelTree();
         renderActiveChannelHeader();
         renderChatHistory(msg.messages || []);
-        syncUrlChannel(msg.currentChannelId);
-        appendSystemMessage(`Conectado a ${msg.serverName}.`);
+        if (msg.currentChannelId) syncUrlChannel(msg.currentChannelId);
+        appendSystemMessage(
+          msg.currentChannelId
+            ? `Conectado a ${msg.serverName}.`
+            : `Conectado a ${msg.serverName}. Clique em uma sala à esquerda para entrar na voz.`
+        );
         if (msg.notice) showToast(msg.notice);
         if (msg.expiredInvite) {
           openInviteExpiredModal(msg.inviteError);
@@ -1529,7 +1578,6 @@ function connectWebSocket() {
       }
 
       case 'server-switched': {
-        rtc.closeAll();
         closeContextMenu();
         closeModal('modal-password');
         closeModal('modal-bans');
@@ -1541,11 +1589,25 @@ function connectWebSocket() {
         state.roleColor = msg.roleColor || '';
         state.permissions = msg.permissions || {};
         state.serverRoles = Array.isArray(msg.serverRoles) ? msg.serverRoles : [];
-        state.currentChannelId = msg.currentChannelId;
         state.serverState = msg.state;
-        audio.setServerMuted(false);
-        audio.setChannelAfk(Boolean(msg.channelAfk));
-        audio.setChannelMuted(Boolean(msg.channelMuted || msg.channelAfk));
+
+        if (msg.voiceChanged) {
+          rtc.closeAll();
+          state.currentChannelId = msg.currentChannelId || null;
+          state.voiceServerId = msg.voiceServerId || null;
+          state.voiceServerName = msg.voiceServerName || '';
+          state.voiceChannelName = msg.channelName || '';
+          audio.setServerMuted(false);
+          audio.setChannelAfk(Boolean(msg.channelAfk));
+          audio.setChannelMuted(Boolean(msg.channelMuted || msg.channelAfk));
+          renderChatHistory(msg.messages || []);
+          if (msg.currentChannelId) syncUrlChannel(msg.currentChannelId);
+        } else {
+          // Navegando em outro servidor sem desconectar da sala atual
+          if (msg.voiceServerId !== undefined) state.voiceServerId = msg.voiceServerId || null;
+          if (msg.voiceServerName !== undefined) state.voiceServerName = msg.voiceServerName || '';
+          if (msg.channelName !== undefined && msg.currentChannelId) state.voiceChannelName = msg.channelName || state.voiceChannelName;
+        }
 
         if (state.serverOrigin) {
           prefs.lastServerByOrigin[state.serverOrigin] = state.activeServerId;
@@ -1553,18 +1615,19 @@ function connectWebSocket() {
         }
 
         el.serverName.textContent = msg.serverName || state.activeServer?.name || 'Open Speak';
+        setConnectionUi('online', 'Conectado');
         syncAdminButton();
         syncActiveServerInviteUi();
         syncVoiceButtons();
+        renderActiveVoiceBar();
         renderServerRail();
         renderChannelTree();
         renderActiveChannelHeader();
-        renderChatHistory(msg.messages || []);
-        syncUrlChannel(msg.currentChannelId);
-        appendSystemMessage(`Você entrou no servidor "${el.serverName.textContent}".`);
         if (msg.notice) showToast(msg.notice);
 
-        await rtc.connectToPeers(msg.peers || []);
+        if (msg.voiceChanged && Array.isArray(msg.peers) && msg.peers.length > 0) {
+          await rtc.connectToPeers(msg.peers);
+        }
         if (msg.passwordRequiredChannel) {
           handleChannelClick(msg.passwordRequiredChannel);
         }
@@ -1590,6 +1653,7 @@ function connectWebSocket() {
         state.serverState = msg.state;
         renderChannelTree();
         renderActiveChannelHeader();
+        renderActiveVoiceBar();
         break;
       }
 
@@ -1600,9 +1664,15 @@ function connectWebSocket() {
 
       case 'channel-joined': {
         state.currentChannelId = msg.channelId;
+        state.voiceServerId = msg.voiceServerId || state.activeServerId;
+        state.voiceServerName = msg.voiceServerName || state.activeServer?.name || '';
+        state.voiceChannelName = msg.channelName || '';
         audio.setChannelAfk(Boolean(msg.channelAfk));
         audio.setChannelMuted(Boolean(msg.channelMuted || msg.channelAfk));
+        setConnectionUi('online', 'Conectado');
         syncVoiceButtons();
+        renderActiveVoiceBar();
+        renderServerRail();
         closeContextMenu();
         closeModal('modal-password');
         renderChannelTree();
@@ -1633,6 +1703,27 @@ function connectWebSocket() {
         }
 
         await rtc.connectToPeers(msg.peers || []);
+        break;
+      }
+
+      case 'channel-left': {
+        rtc.closeAll();
+        state.currentChannelId = null;
+        state.voiceServerId = null;
+        state.voiceServerName = '';
+        state.voiceChannelName = '';
+        audio.setChannelAfk(false);
+        audio.setChannelMuted(false);
+        audio.setServerMuted(false);
+        setConnectionUi('online', 'Conectado');
+        syncVoiceButtons();
+        renderActiveVoiceBar();
+        renderServerRail();
+        renderChannelTree();
+        renderActiveChannelHeader();
+        renderChatHistory([]);
+        appendSystemMessage('Você desconectou da sala de voz. Clique em qualquer sala para entrar novamente.');
+        if (msg.notice) showToast(msg.notice);
         break;
       }
 
@@ -1839,6 +1930,8 @@ function connectWebSocket() {
           openModal('modal-connect');
         } else if (msg.code === 'INVALID_INVITE') {
           openInviteExpiredModal(msg.message);
+        } else if (msg.code === 'RESERVED_AFK_NAME') {
+          openAfkReservedModal();
         } else {
           showToast(msg.message || 'Erro no servidor.', true);
         }
@@ -1859,9 +1952,17 @@ function connectWebSocket() {
       state.sessionAdminToken = '';
       state.servers = [];
       state.activeServer = null;
+      state.currentChannelId = null;
+      state.voiceServerId = null;
+      state.voiceServerName = '';
+      state.voiceChannelName = '';
+      audio.setChannelAfk(false);
+      audio.setChannelMuted(false);
+      audio.setServerMuted(false);
       setConnectionUi('offline', 'Offline');
       syncAdminButton();
       syncActiveServerInviteUi();
+      renderActiveVoiceBar();
       renderServerRail();
       el.serverName.textContent = 'Desconectado';
       el.onlineCount.textContent = '0 online';
@@ -3577,8 +3678,26 @@ window.addEventListener('resize', closeContextMenu);
 el.channelTree.addEventListener('scroll', closeContextMenu);
 
 function renderActiveChannelHeader() {
+  if (!state.currentChannelId) {
+    el.activeChannelName.textContent = 'Nenhuma sala conectada';
+    el.activeChannelDesc.textContent = 'Clique em uma sala à esquerda para entrar na chamada de voz.';
+    el.activeChannelPeers.textContent = 'Fora de sala';
+    el.chatInput.placeholder = 'Entre em uma sala à esquerda para enviar mensagens...';
+    el.btnCopyLink?.classList.add('hidden');
+    return;
+  }
+
+  el.btnCopyLink?.classList.remove('hidden');
   const ch = findChannelById(state.currentChannelId);
-  if (!ch) return;
+  if (!ch) {
+    const srvPrefix = state.voiceServerName ? ` (${state.voiceServerName})` : '';
+    const chName = state.voiceChannelName || state.currentChannelId;
+    el.activeChannelName.textContent = `# ${chName}${srvPrefix}`;
+    el.activeChannelDesc.textContent = 'Você está em chamada de voz em outro grupo. Clique em uma sala à esquerda para trocar.';
+    el.activeChannelPeers.textContent = 'Em chamada';
+    el.chatInput.placeholder = `Enviar mensagem em #${chName}...`;
+    return;
+  }
   el.activeChannelName.textContent = ch.isAfk
     ? `# ${ch.name} (AFK)`
     : ch.mutedRoom
@@ -3590,7 +3709,7 @@ function renderActiveChannelHeader() {
     : ch.mutedRoom
       ? `${baseDesc} • Microfone bloqueado nesta sala.`
       : baseDesc;
-  el.activeChannelPeers.textContent = `${ch.userCount} ${ch.userCount === 1 ? 'na sala' : 'na sala'}`;
+  el.activeChannelPeers.textContent = `${ch.userCount} na sala`;
   el.chatInput.placeholder = `Enviar mensagem em #${ch.name}...`;
 }
 
@@ -4295,6 +4414,26 @@ el.btnSettings.addEventListener('click', async () => {
   openModal('modal-settings');
 });
 
+el.btnJumpVoiceServer?.addEventListener('click', () => {
+  if (!state.connected || !state.voiceServerId) return;
+  if (state.voiceServerId !== state.activeServerId) {
+    sendWs({ type: 'switch-server', serverId: state.voiceServerId });
+  }
+});
+
+el.btnLeaveVoice?.addEventListener('click', () => {
+  if (!state.connected || !state.currentChannelId) return;
+  sendWs({ type: 'leave-channel' });
+});
+
+el.btnGoAfkSettings?.addEventListener('click', () => {
+  closeModal('modal-afk-reserved');
+  if (state.connected && state.role === 'admin') {
+    openAdminPanel('group');
+    selectAdminTab('settings');
+  }
+});
+
 el.btnDisconnect.addEventListener('click', () => {
   state.intentionalDisconnect = true;
   audio.notify('disconnect');
@@ -4937,6 +5076,7 @@ window.addEventListener('keydown', (e) => {
       'modal-rename-server',
       'modal-invite-expired',
       'modal-afk-moved',
+      'modal-afk-reserved',
       'modal-media-viewer',
       'modal-password',
       'modal-settings',

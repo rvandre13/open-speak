@@ -263,7 +263,7 @@ export class RoomManager {
   ) {
     const sid = serverId || 'main';
     const nickname = sanitizeText(rawNickname, MAX_NICKNAME_LENGTH, `Jogador-${id.slice(0, 4)}`);
-    let targetChannelId = this.getDefaultChannelId(sid);
+    let targetChannelId = null;
     let passwordRequiredChannel = null;
 
     if (channelId && this.channels.has(channelId)) {
@@ -283,7 +283,8 @@ export class RoomManager {
       username: username || nickname,
       nickname,
       ip,
-      serverId: sid,
+      serverId: sid, // servidor sendo visualizado atualmente
+      voiceServerId: targetChannelId ? sid : null, // servidor onde está conectado em voz (ou null)
       role: validRole,
       roleName: roleName || (validRole === 'admin' ? 'Admin' : validRole === 'mod' ? 'Moderador' : 'Usuário'),
       roleColor: roleColor || (validRole === 'admin' ? '#f59e0b' : validRole === 'mod' ? '#38bdf8' : ''),
@@ -298,7 +299,7 @@ export class RoomManager {
     };
 
     this.users.set(id, user);
-    const channel = this.channels.get(targetChannelId);
+    const channel = targetChannelId ? this.channels.get(targetChannelId) : null;
     if (channel) {
       channel.users.add(id);
     }
@@ -306,11 +307,13 @@ export class RoomManager {
     return {
       user: this.serializeUser(user),
       serverId: sid,
+      voiceServerId: user.voiceServerId,
       channelId: user.channelId,
+      channelName: channel?.name || null,
       channelMuted: Boolean(channel?.mutedRoom || channel?.isAfk),
       channelAfk: Boolean(channel?.isAfk),
-      peers: this.getChannelPeers(user.channelId, id),
-      messages: this.getChannelMessages(channel),
+      peers: targetChannelId ? this.getChannelPeers(targetChannelId, id) : [],
+      messages: channel ? this.getChannelMessages(channel) : [],
       passwordRequiredChannel
     };
   }
@@ -318,7 +321,15 @@ export class RoomManager {
   switchServer(
     userId,
     targetServerId,
-    { role = 'user', roleName = '', roleColor = '', permissions = null, channelId = null, password = '' } = {}
+    {
+      role = 'user',
+      roleName = '',
+      roleColor = '',
+      permissions = null,
+      channelId = null,
+      password = '',
+      disconnectVoice = false
+    } = {}
   ) {
     const user = this.users.get(userId);
     if (!user) {
@@ -327,29 +338,52 @@ export class RoomManager {
 
     const sid = targetServerId || 'main';
     const previousServerId = user.serverId;
+    const previousVoiceServerId = user.voiceServerId;
     const previousChannelId = user.channelId;
-    const prevChannel = this.channels.get(previousChannelId);
     let removedChannelId = null;
-
-    if (prevChannel) {
-      prevChannel.users.delete(userId);
-      if (!prevChannel.permanent && prevChannel.users.size === 0) {
-        this.channels.delete(prevChannel.id);
-        removedChannelId = prevChannel.id;
-      }
-    }
-
-    let targetChannelId = this.getDefaultChannelId(sid);
+    let voiceChanged = false;
     let passwordRequiredChannel = null;
 
+    // Só desconecta da call atual se explicitamente solicitado (ex: kick/ban/server excluído)
+    // ou se o usuário clicou em um link direto para uma sala específica (?canal=...)
+    let explicitChannelId = null;
     if (channelId && this.channels.has(channelId)) {
       const requested = this.channels.get(channelId);
       if (requested.serverId === sid && !requested.isCategory && requested.users.size < this.maxUsersPerChannel) {
         if (!requested.passwordHash || verifyPassword(password, requested.passwordHash)) {
-          targetChannelId = channelId;
+          explicitChannelId = channelId;
         } else {
           passwordRequiredChannel = this.serializeChannel(requested);
         }
+      }
+    }
+
+    if (disconnectVoice || explicitChannelId) {
+      const prevChannel = previousChannelId ? this.channels.get(previousChannelId) : null;
+      if (prevChannel && (!explicitChannelId || previousChannelId !== explicitChannelId)) {
+        prevChannel.users.delete(userId);
+        if (!prevChannel.permanent && prevChannel.users.size === 0) {
+          this.channels.delete(prevChannel.id);
+          removedChannelId = prevChannel.id;
+        }
+        voiceChanged = true;
+      }
+
+      if (explicitChannelId) {
+        user.voiceServerId = sid;
+        user.channelId = explicitChannelId;
+        user.serverMuted = false;
+        user.speaking = false;
+        const targetCh = this.channels.get(explicitChannelId);
+        targetCh?.users.add(userId);
+        user.afkSince = !targetCh?.isAfk && (user.muted || user.deafened) ? Date.now() : null;
+        voiceChanged = true;
+      } else {
+        user.voiceServerId = null;
+        user.channelId = null;
+        user.serverMuted = false;
+        user.speaking = false;
+        user.afkSince = null;
       }
     }
 
@@ -359,28 +393,24 @@ export class RoomManager {
     user.roleName = roleName || (validRole === 'admin' ? 'Admin' : validRole === 'mod' ? 'Moderador' : 'Usuário');
     user.roleColor = roleColor || (validRole === 'admin' ? '#f59e0b' : validRole === 'mod' ? '#38bdf8' : '');
     user.permissions = permissions || null;
-    user.serverMuted = false;
-    user.speaking = false;
-    user.channelId = targetChannelId;
 
-    const targetChannel = this.channels.get(targetChannelId);
-    if (targetChannel) {
-      targetChannel.users.add(userId);
-    }
-    user.afkSince = !targetChannel?.isAfk && (user.muted || user.deafened) ? Date.now() : null;
+    const activeVoiceCh = user.channelId ? this.channels.get(user.channelId) : null;
 
     return {
       ok: true,
       previousServerId,
+      previousVoiceServerId,
       previousChannelId,
+      voiceChanged,
       removedChannelId,
       serverId: sid,
-      channelId: targetChannelId,
-      channelName: targetChannel?.name || 'Lobby',
-      channelMuted: Boolean(targetChannel?.mutedRoom || targetChannel?.isAfk),
-      channelAfk: Boolean(targetChannel?.isAfk),
-      peers: this.getChannelPeers(targetChannelId, userId),
-      messages: this.getChannelMessages(targetChannel),
+      voiceServerId: user.voiceServerId,
+      channelId: user.channelId,
+      channelName: activeVoiceCh?.name || null,
+      channelMuted: Boolean(activeVoiceCh?.mutedRoom || activeVoiceCh?.isAfk),
+      channelAfk: Boolean(activeVoiceCh?.isAfk),
+      peers: user.channelId ? this.getChannelPeers(user.channelId, userId) : [],
+      messages: activeVoiceCh ? this.getChannelMessages(activeVoiceCh) : [],
       passwordRequiredChannel,
       user: this.serializeUser(user)
     };
@@ -420,7 +450,8 @@ export class RoomManager {
     if (!user) return null;
 
     const previousChannelId = user.channelId;
-    const channel = this.channels.get(previousChannelId);
+    const previousVoiceServerId = user.voiceServerId;
+    const channel = previousChannelId ? this.channels.get(previousChannelId) : null;
     let removedChannelId = null;
 
     if (channel) {
@@ -435,8 +466,43 @@ export class RoomManager {
     return {
       user: this.serializeUser(user),
       serverId: user.serverId || 'main',
+      voiceServerId: previousVoiceServerId || null,
       previousChannelId,
       removedChannelId
+    };
+  }
+
+  leaveChannel(userId) {
+    const user = this.users.get(userId);
+    if (!user) return { ok: false, code: 'USER_NOT_FOUND', error: 'Usuário não conectado.' };
+
+    const previousChannelId = user.channelId;
+    const previousVoiceServerId = user.voiceServerId;
+    let removedChannelId = null;
+
+    if (previousChannelId) {
+      const prevChannel = this.channels.get(previousChannelId);
+      if (prevChannel) {
+        prevChannel.users.delete(userId);
+        if (!prevChannel.permanent && prevChannel.users.size === 0) {
+          this.channels.delete(prevChannel.id);
+          removedChannelId = prevChannel.id;
+        }
+      }
+    }
+
+    user.channelId = null;
+    user.voiceServerId = null;
+    user.serverMuted = false;
+    user.speaking = false;
+    user.afkSince = null;
+
+    return {
+      ok: true,
+      previousChannelId,
+      previousVoiceServerId,
+      removedChannelId,
+      user: this.serializeUser(user)
     };
   }
 
@@ -683,14 +749,19 @@ export class RoomManager {
     return { ok: true, updatedChannels: updatedRaw };
   }
 
-  joinChannel(userId, targetChannelId, password = '', { bypassPassword = false } = {}) {
+  joinChannel(userId, targetChannelId, password = '', { bypassPassword = false, allowedServerId = null } = {}) {
     const user = this.users.get(userId);
     if (!user) {
       return { ok: false, code: 'USER_NOT_FOUND', error: 'Usuário não conectado.' };
     }
 
     const targetChannel = this.channels.get(targetChannelId);
-    if (!targetChannel || targetChannel.serverId !== user.serverId) {
+    const validServerMatch =
+      targetChannel &&
+      (targetChannel.serverId === user.serverId ||
+        targetChannel.serverId === user.voiceServerId ||
+        (allowedServerId && targetChannel.serverId === allowedServerId));
+    if (!targetChannel || !validServerMatch) {
       return { ok: false, code: 'CHANNEL_NOT_FOUND', error: 'Canal não encontrado.' };
     }
 
@@ -706,6 +777,8 @@ export class RoomManager {
       return {
         ok: true,
         alreadyInChannel: true,
+        previousVoiceServerId: user.voiceServerId,
+        voiceServerId: targetChannel.serverId,
         previousChannelId: targetChannelId,
         channelId: targetChannelId,
         channelMuted: Boolean(targetChannel.mutedRoom || targetChannel.isAfk),
@@ -725,7 +798,8 @@ export class RoomManager {
     }
 
     const previousChannelId = user.channelId;
-    const previousChannel = this.channels.get(previousChannelId);
+    const previousVoiceServerId = user.voiceServerId;
+    const previousChannel = previousChannelId ? this.channels.get(previousChannelId) : null;
     let removedChannelId = null;
 
     if (previousChannel) {
@@ -736,6 +810,10 @@ export class RoomManager {
       }
     }
 
+    if (previousVoiceServerId && previousVoiceServerId !== targetChannel.serverId) {
+      user.serverMuted = false;
+    }
+    user.voiceServerId = targetChannel.serverId;
     user.channelId = targetChannelId;
     user.speaking = false;
     targetChannel.users.add(userId);
@@ -750,6 +828,8 @@ export class RoomManager {
     return {
       ok: true,
       alreadyInChannel: false,
+      previousVoiceServerId,
+      voiceServerId: targetChannel.serverId,
       previousChannelId,
       channelId: targetChannelId,
       channelMuted: Boolean(targetChannel.mutedRoom || targetChannel.isAfk),
@@ -772,8 +852,8 @@ export class RoomManager {
       user.deafened = patch.deafened;
       if (user.deafened) user.speaking = false;
     }
-    const curCh = this.channels.get(user.channelId);
-    if (user.muted || user.deafened) {
+    const curCh = user.channelId ? this.channels.get(user.channelId) : null;
+    if (user.channelId && (user.muted || user.deafened)) {
       if (!curCh?.isAfk && !user.afkSince) {
         user.afkSince = Date.now();
       }
@@ -782,7 +862,7 @@ export class RoomManager {
     }
     if (typeof patch.speaking === 'boolean') {
       const isMutedRoom = Boolean(curCh?.mutedRoom || curCh?.isAfk);
-      user.speaking = !user.muted && !user.serverMuted && !isMutedRoom && !user.deafened && patch.speaking;
+      user.speaking = Boolean(user.channelId) && !user.muted && !user.serverMuted && !isMutedRoom && !user.deafened && patch.speaking;
     }
 
     return this.serializeUser(user);
@@ -820,7 +900,7 @@ export class RoomManager {
     return matches;
   }
 
-  getServerUserIds(serverId = 'main') {
+  getServerViewingUserIds(serverId = 'main') {
     const ids = [];
     for (const user of this.users.values()) {
       if (user.serverId === serverId) ids.push(user.id);
@@ -828,10 +908,26 @@ export class RoomManager {
     return ids;
   }
 
+  getServerVoiceUserIds(serverId = 'main') {
+    const ids = [];
+    for (const user of this.users.values()) {
+      if (user.voiceServerId === serverId) ids.push(user.id);
+    }
+    return ids;
+  }
+
+  getServerUserIds(serverId = 'main') {
+    const ids = [];
+    for (const user of this.users.values()) {
+      if (user.serverId === serverId || user.voiceServerId === serverId) ids.push(user.id);
+    }
+    return ids;
+  }
+
   getServerOnlineCount(serverId = 'main') {
     let count = 0;
     for (const user of this.users.values()) {
-      if (user.serverId === serverId) count++;
+      if (user.serverId === serverId || user.voiceServerId === serverId) count++;
     }
     return count;
   }
@@ -981,8 +1077,8 @@ export class RoomManager {
     const text = sanitizeText(rawText, MAX_CHAT_LENGTH, '');
     if (!text && !attachment) return { ok: false, code: 'EMPTY_MESSAGE', error: 'Mensagem vazia.' };
 
-    const channel = this.channels.get(user.channelId);
-    if (!channel) return { ok: false, code: 'CHANNEL_NOT_FOUND', error: 'Canal não encontrado.' };
+    const channel = user.channelId ? this.channels.get(user.channelId) : null;
+    if (!channel) return { ok: false, code: 'NOT_IN_CHANNEL', error: 'Entre em uma sala para enviar mensagens.' };
 
     const message = {
       id: crypto.randomBytes(6).toString('hex'),
@@ -1018,7 +1114,7 @@ export class RoomManager {
   areUsersInSameChannel(userAId, userBId) {
     const a = this.users.get(userAId);
     const b = this.users.get(userBId);
-    return Boolean(a && b && a.channelId === b.channelId);
+    return Boolean(a && b && a.channelId && a.channelId === b.channelId);
   }
 
   getChannelPeers(channelId, excludeUserId = null) {
@@ -1042,6 +1138,7 @@ export class RoomManager {
       username: user.username || user.nickname,
       nickname: user.nickname,
       serverId: user.serverId || 'main',
+      voiceServerId: user.voiceServerId || null,
       role: user.role,
       roleName: user.roleName || (user.role === 'admin' ? 'Admin' : user.role === 'mod' ? 'Moderador' : 'Usuário'),
       roleColor: user.roleColor || (user.role === 'admin' ? '#f59e0b' : user.role === 'mod' ? '#38bdf8' : ''),
