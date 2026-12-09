@@ -9,21 +9,19 @@ export const VALID_ROLES = new Set(['user', 'mod', 'admin']);
 export const DEFAULT_SERVER_ID = 'main';
 
 export const MOD_PERMISSION_KEYS = [
+  'manageChannels',
   'moveUsers',
   'serverMute',
-  'kickUsers',
   'banUsers',
-  'deleteTempChannels',
-  'manageChannels'
+  'deleteMessages'
 ];
 
 export const DEFAULT_MOD_PERMISSIONS = {
+  manageChannels: false,
   moveUsers: true,
   serverMute: true,
-  kickUsers: true,
   banUsers: false,
-  deleteTempChannels: true,
-  manageChannels: false
+  deleteMessages: true
 };
 
 export function sanitizeModPermissions(raw = {}) {
@@ -41,7 +39,7 @@ export function resolvePermissions(role, customPerms = null) {
     for (const key of MOD_PERMISSION_KEYS) all[key] = true;
     return all;
   }
-  if (role === 'mod') {
+  if (role && role !== 'user') {
     return sanitizeModPermissions(customPerms);
   }
   const none = {};
@@ -51,8 +49,15 @@ export function resolvePermissions(role, customPerms = null) {
 
 export function canMoveOrModerate(actorRole, targetRole) {
   if (actorRole === 'admin') return true;
-  if (actorRole === 'mod') return targetRole === 'user';
+  if (actorRole && actorRole !== 'user') return targetRole === 'user';
   return false;
+}
+
+function sanitizeRoleColor(raw, fallback = '#38bdf8') {
+  if (typeof raw === 'string' && /^#[0-9a-fA-F]{6}$/.test(raw.trim())) {
+    return raw.trim().toLowerCase();
+  }
+  return fallback;
 }
 
 function hashPassword(password) {
@@ -125,6 +130,7 @@ export class UserStore {
     this.storageType = this.databaseUrl ? 'postgresql' : this.filePath ? 'json' : 'memory';
     this.accounts = new Map(); // usernameLower -> { username, passwordHash, role, permissions, createdAt }
     this.servers = new Map(); // serverId -> { id, name, icon, ownerUsername, inviteCode, createdAt }
+    this.serverRoles = new Map(); // serverId -> Map<roleId, { id, serverId, name, color, permissions, isSystem, createdAt }>
     this.memberships = new Map(); // serverId -> Map<usernameLower, { serverId, usernameLower, role, permissions, joinedAt }>
     this.serverBans = new Map(); // serverId -> Map<ip, { serverId, ip, nickname, reason, by, bannedAt }>
     this.channels = new Map(); // channelId -> { id, serverId, name, description, isCategory, parentId, passwordHash, order, createdAt }
@@ -187,6 +193,19 @@ export class UserStore {
           permissions TEXT,
           joined_at BIGINT NOT NULL,
           PRIMARY KEY (server_id, username_lower)
+        );
+      `);
+
+      await this.pool.query(`
+        CREATE TABLE IF NOT EXISTS openspeak_server_roles (
+          server_id TEXT NOT NULL,
+          role_id TEXT NOT NULL,
+          name TEXT NOT NULL,
+          color TEXT NOT NULL DEFAULT '#38bdf8',
+          permissions TEXT NOT NULL,
+          is_system BOOLEAN NOT NULL DEFAULT FALSE,
+          created_at BIGINT NOT NULL,
+          PRIMARY KEY (server_id, role_id)
         );
       `);
 
@@ -266,6 +285,27 @@ export class UserStore {
         });
       }
 
+      const rolesRes = await this.pool.query(
+        'SELECT server_id, role_id, name, color, permissions, is_system, created_at FROM openspeak_server_roles ORDER BY created_at ASC'
+      );
+      for (const row of rolesRes.rows) {
+        let parsedPerms = null;
+        if (row.permissions) {
+          try {
+            parsedPerms = JSON.parse(row.permissions);
+          } catch {}
+        }
+        this._setRoleLocal(row.server_id, {
+          id: row.role_id,
+          serverId: row.server_id,
+          name: row.name,
+          color: sanitizeRoleColor(row.color),
+          permissions: sanitizeModPermissions(parsedPerms),
+          isSystem: Boolean(row.is_system) || row.role_id === 'mod',
+          createdAt: Number(row.created_at) || Date.now()
+        });
+      }
+
       const memRes = await this.pool.query(
         'SELECT server_id, username_lower, role, permissions, joined_at FROM openspeak_server_members'
       );
@@ -276,12 +316,16 @@ export class UserStore {
             parsedPerms = JSON.parse(row.permissions);
           } catch {}
         }
-        const role = VALID_ROLES.has(row.role) ? row.role : 'user';
+        const rawRole = typeof row.role === 'string' && row.role.trim() ? row.role.trim() : 'user';
+        const role =
+          VALID_ROLES.has(rawRole) || this.serverRoles.get(row.server_id)?.has(rawRole)
+            ? rawRole
+            : 'user';
         this._setMemberLocal(row.server_id, row.username_lower, {
           serverId: row.server_id,
           usernameLower: row.username_lower,
           role,
-          permissions: role === 'mod' ? sanitizeModPermissions(parsedPerms) : null,
+          permissions: role !== 'user' && role !== 'admin' && parsedPerms ? sanitizeModPermissions(parsedPerms) : null,
           joinedAt: Number(row.joined_at) || Date.now()
         });
       }
@@ -354,6 +398,11 @@ export class UserStore {
       await this.persistServer(mainSrv);
     }
 
+    // Garante que todos os servidores existentes tenham o cargo pré-existente "Moderador"
+    for (const srvId of this.servers.keys()) {
+      await this.ensureDefaultServerRoles(srvId);
+    }
+
     // Backfill: garante que todas as contas já existentes façam parte do servidor principal ('main')
     for (const [key, acc] of this.accounts.entries()) {
       const mainMembers = this.memberships.get(DEFAULT_SERVER_ID);
@@ -378,6 +427,288 @@ export class UserStore {
       this.memberships.set(serverId, new Map());
     }
     this.memberships.get(serverId).set(usernameLower, member);
+  }
+
+  _setRoleLocal(serverId, roleObj) {
+    if (!this.serverRoles.has(serverId)) {
+      this.serverRoles.set(serverId, new Map());
+    }
+    this.serverRoles.get(serverId).set(roleObj.id, roleObj);
+  }
+
+  async ensureDefaultServerRoles(serverId) {
+    const sid = serverId || DEFAULT_SERVER_ID;
+    let map = this.serverRoles.get(sid);
+    if (!map) {
+      map = new Map();
+      this.serverRoles.set(sid, map);
+    }
+    if (!map.has('mod')) {
+      const modRole = {
+        id: 'mod',
+        serverId: sid,
+        name: 'Moderador',
+        color: '#38bdf8',
+        permissions: sanitizeModPermissions(),
+        isSystem: true,
+        createdAt: Date.now()
+      };
+      map.set('mod', modRole);
+      await this.persistRole(modRole);
+    }
+    return map;
+  }
+
+  _ensureDefaultServerRolesSync(serverId) {
+    const sid = serverId || DEFAULT_SERVER_ID;
+    let map = this.serverRoles.get(sid);
+    if (!map) {
+      map = new Map();
+      this.serverRoles.set(sid, map);
+    }
+    if (!map.has('mod')) {
+      map.set('mod', {
+        id: 'mod',
+        serverId: sid,
+        name: 'Moderador',
+        color: '#38bdf8',
+        permissions: sanitizeModPermissions(),
+        isSystem: true,
+        createdAt: Date.now()
+      });
+    }
+    return map;
+  }
+
+  getServerRole(serverId, roleId) {
+    const map = this._ensureDefaultServerRolesSync(serverId);
+    return map.get(roleId) || null;
+  }
+
+  isValidServerRole(serverId, roleId) {
+    if (typeof roleId !== 'string' || !roleId.trim()) return false;
+    if (roleId === 'user' || roleId === 'admin' || roleId === 'mod') return true;
+    const map = this._ensureDefaultServerRolesSync(serverId);
+    return map.has(roleId);
+  }
+
+  listServerRoles(serverId) {
+    const map = this._ensureDefaultServerRolesSync(serverId);
+    return Array.from(map.values())
+      .map((r) => ({
+        id: r.id,
+        serverId: r.serverId,
+        name: r.name,
+        color: r.color,
+        permissions: sanitizeModPermissions(r.permissions),
+        isSystem: Boolean(r.isSystem),
+        createdAt: r.createdAt
+      }))
+      .sort((a, b) => {
+        if (a.id === 'mod' && b.id !== 'mod') return -1;
+        if (b.id === 'mod' && a.id !== 'mod') return 1;
+        return a.createdAt - b.createdAt;
+      });
+  }
+
+  resolveMemberRoleDetails(serverId, mem) {
+    const rawRole = mem?.role || 'user';
+    if (rawRole === 'admin') {
+      return {
+        role: 'admin',
+        roleName: 'Admin',
+        roleColor: '#f59e0b',
+        permissions: resolvePermissions('admin')
+      };
+    }
+    if (rawRole === 'user') {
+      return {
+        role: 'user',
+        roleName: 'Usuário',
+        roleColor: '',
+        permissions: resolvePermissions('user')
+      };
+    }
+    const roleDef = this.getServerRole(serverId, rawRole);
+    if (!roleDef) {
+      return {
+        role: 'user',
+        roleName: 'Usuário',
+        roleColor: '',
+        permissions: resolvePermissions('user')
+      };
+    }
+    const perms = mem?.permissions
+      ? sanitizeModPermissions(mem.permissions)
+      : sanitizeModPermissions(roleDef.permissions);
+    return {
+      role: roleDef.id,
+      roleName: roleDef.name,
+      roleColor: roleDef.color,
+      permissions: perms
+    };
+  }
+
+  async createServerRole(serverId, { name, color = '#a855f7', permissions = {} } = {}) {
+    if (!this.servers.has(serverId)) {
+      return { ok: false, code: 'SERVER_NOT_FOUND', error: 'Servidor não encontrado.' };
+    }
+    const cleanName = normalizeUsername(name).slice(0, 24);
+    if (cleanName.length < 2) {
+      return { ok: false, code: 'INVALID_ROLE_NAME', error: 'O nome do cargo deve ter entre 2 e 24 caracteres.' };
+    }
+    const map = await this.ensureDefaultServerRoles(serverId);
+    for (const existing of map.values()) {
+      if (existing.name.toLowerCase() === cleanName.toLowerCase()) {
+        return { ok: false, code: 'ROLE_EXISTS', error: 'Já existe um cargo com esse nome neste servidor.' };
+      }
+    }
+    const slug =
+      cleanName
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 14) || 'cargo';
+    const id = `role-${slug}-${crypto.randomBytes(3).toString('hex')}`;
+    const roleObj = {
+      id,
+      serverId,
+      name: cleanName,
+      color: sanitizeRoleColor(color, '#a855f7'),
+      permissions: sanitizeModPermissions({
+        manageChannels: false,
+        moveUsers: false,
+        serverMute: false,
+        banUsers: false,
+        deleteMessages: false,
+        ...(permissions || {})
+      }),
+      isSystem: false,
+      createdAt: Date.now()
+    };
+    map.set(id, roleObj);
+    await this.persistRole(roleObj);
+    return { ok: true, role: roleObj };
+  }
+
+  async updateServerRole(serverId, roleId, { name, color, permissions } = {}) {
+    if (!this.servers.has(serverId)) {
+      return { ok: false, code: 'SERVER_NOT_FOUND', error: 'Servidor não encontrado.' };
+    }
+    const map = await this.ensureDefaultServerRoles(serverId);
+    const roleObj = map.get(roleId);
+    if (!roleObj) {
+      return { ok: false, code: 'ROLE_NOT_FOUND', error: 'Cargo não encontrado.' };
+    }
+    if (typeof name === 'string' && !roleObj.isSystem) {
+      const cleanName = normalizeUsername(name).slice(0, 24);
+      if (cleanName.length < 2) {
+        return { ok: false, code: 'INVALID_ROLE_NAME', error: 'O nome do cargo deve ter entre 2 e 24 caracteres.' };
+      }
+      roleObj.name = cleanName;
+    }
+    if (typeof color === 'string') {
+      roleObj.color = sanitizeRoleColor(color, roleObj.color);
+    }
+    if (permissions && typeof permissions === 'object') {
+      roleObj.permissions = sanitizeModPermissions({
+        ...roleObj.permissions,
+        ...permissions
+      });
+    }
+    await this.persistRole(roleObj);
+
+    // Atualiza todos os membros que possuem esse cargo (removendo override antigo para herdar as novas permissões do cargo)
+    const affectedUsernames = [];
+    const memMap = this.memberships.get(serverId);
+    if (memMap) {
+      for (const [key, mem] of memMap.entries()) {
+        if (mem.role === roleId) {
+          if (mem.permissions) {
+            mem.permissions = null;
+            await this.persistMember(mem);
+          }
+          const acc = this.accounts.get(key);
+          if (acc) {
+            if (serverId === DEFAULT_SERVER_ID && acc.role === roleId) {
+              acc.permissions = roleObj.permissions;
+              await this.persistAccount(key, acc);
+            }
+            affectedUsernames.push(acc.username);
+          }
+        }
+      }
+    }
+
+    return { ok: true, role: roleObj, affectedUsernames };
+  }
+
+  async deleteServerRole(serverId, roleId) {
+    if (!this.servers.has(serverId)) {
+      return { ok: false, code: 'SERVER_NOT_FOUND', error: 'Servidor não encontrado.' };
+    }
+    const map = await this.ensureDefaultServerRoles(serverId);
+    const roleObj = map.get(roleId);
+    if (!roleObj) {
+      return { ok: false, code: 'ROLE_NOT_FOUND', error: 'Cargo não encontrado.' };
+    }
+    if (roleObj.isSystem || roleId === 'mod') {
+      return { ok: false, code: 'CANNOT_DELETE_SYSTEM_ROLE', error: 'O cargo Moderador padrão não pode ser excluído.' };
+    }
+
+    map.delete(roleId);
+    await this.persistDeleteRole(serverId, roleId);
+
+    const affectedUsernames = [];
+    const memMap = this.memberships.get(serverId);
+    if (memMap) {
+      for (const [key, mem] of memMap.entries()) {
+        if (mem.role === roleId) {
+          mem.role = 'user';
+          mem.permissions = null;
+          await this.persistMember(mem);
+          const acc = this.accounts.get(key);
+          if (acc) affectedUsernames.push(acc.username);
+        }
+      }
+    }
+
+    return { ok: true, deletedRoleName: roleObj.name, affectedUsernames };
+  }
+
+  async persistRole(roleObj) {
+    if (this.pool) {
+      await this.pool.query(
+        `INSERT INTO openspeak_server_roles (server_id, role_id, name, color, permissions, is_system, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         ON CONFLICT (server_id, role_id)
+         DO UPDATE SET name = EXCLUDED.name, color = EXCLUDED.color, permissions = EXCLUDED.permissions`,
+        [
+          roleObj.serverId,
+          roleObj.id,
+          roleObj.name,
+          roleObj.color,
+          JSON.stringify(roleObj.permissions),
+          Boolean(roleObj.isSystem),
+          roleObj.createdAt
+        ]
+      );
+    } else {
+      this.saveJson();
+    }
+  }
+
+  async persistDeleteRole(serverId, roleId) {
+    if (this.pool) {
+      await this.pool.query(
+        'DELETE FROM openspeak_server_roles WHERE server_id = $1 AND role_id = $2',
+        [serverId, roleId]
+      );
+    } else {
+      this.saveJson();
+    }
   }
 
   _setBanLocal(serverId, entry) {
@@ -436,15 +767,32 @@ export class UserStore {
           createdAt: Number(srv.createdAt) || Date.now()
         });
       }
+      const roles = Array.isArray(parsed?.roles) ? parsed.roles : [];
+      for (const r of roles) {
+        if (!r?.serverId || !r?.id || !r?.name) continue;
+        this._setRoleLocal(String(r.serverId), {
+          id: String(r.id),
+          serverId: String(r.serverId),
+          name: String(r.name),
+          color: sanitizeRoleColor(r.color),
+          permissions: sanitizeModPermissions(r.permissions),
+          isSystem: Boolean(r.isSystem) || r.id === 'mod',
+          createdAt: Number(r.createdAt) || Date.now()
+        });
+      }
       const members = Array.isArray(parsed?.members) ? parsed.members : [];
       for (const m of members) {
         if (!m?.serverId || !m?.usernameLower) continue;
-        const role = VALID_ROLES.has(m.role) ? m.role : 'user';
+        const rawRole = typeof m.role === 'string' && m.role.trim() ? m.role.trim() : 'user';
+        const role =
+          VALID_ROLES.has(rawRole) || this.serverRoles.get(String(m.serverId))?.has(rawRole)
+            ? rawRole
+            : 'user';
         this._setMemberLocal(String(m.serverId), String(m.usernameLower).toLowerCase(), {
           serverId: String(m.serverId),
           usernameLower: String(m.usernameLower).toLowerCase(),
           role,
-          permissions: role === 'mod' ? sanitizeModPermissions(m.permissions) : null,
+          permissions: role !== 'user' && role !== 'admin' && m.permissions ? sanitizeModPermissions(m.permissions) : null,
           joinedAt: Number(m.joinedAt) || Date.now()
         });
       }
@@ -481,9 +829,14 @@ export class UserStore {
     for (const map of this.serverBans.values()) {
       for (const b of map.values()) flatBans.push(b);
     }
+    const flatRoles = [];
+    for (const map of this.serverRoles.values()) {
+      for (const r of map.values()) flatRoles.push(r);
+    }
     const payload = {
       users: Array.from(this.accounts.values()),
       servers: Array.from(this.servers.values()),
+      roles: flatRoles,
       members: flatMembers,
       bans: flatBans,
       channels: Array.from(this.channels.values())
@@ -509,6 +862,7 @@ export class UserStore {
 
   async persistDeleteServer(serverId) {
     if (this.pool) {
+      await this.pool.query('DELETE FROM openspeak_server_roles WHERE server_id = $1', [serverId]);
       await this.pool.query('DELETE FROM openspeak_server_members WHERE server_id = $1', [serverId]);
       await this.pool.query('DELETE FROM openspeak_server_bans WHERE server_id = $1', [serverId]);
       await this.pool.query('DELETE FROM openspeak_channels WHERE server_id = $1', [serverId]);
@@ -813,6 +1167,7 @@ export class UserStore {
 
     this.servers.set(id, server);
     await this.persistServer(server);
+    await this.ensureDefaultServerRoles(id);
     await this.addMemberToServer(id, ownerAcc.username, 'admin', null);
 
     return { ok: true, server };
@@ -850,6 +1205,7 @@ export class UserStore {
       return { ok: false, code: 'SERVER_NOT_FOUND', error: 'Servidor não encontrado.' };
     }
     this.servers.delete(serverId);
+    this.serverRoles.delete(serverId);
     this.memberships.delete(serverId);
     this.serverBans.delete(serverId);
     for (const [chId, ch] of this.channels.entries()) {
@@ -921,10 +1277,13 @@ export class UserStore {
     if (!acc) return null;
     const mem = this.memberships.get(serverId)?.get(key);
     if (!mem) return null;
+    const details = this.resolveMemberRoleDetails(serverId, mem);
     return {
       username: acc.username,
-      role: mem.role,
-      permissions: resolvePermissions(mem.role, mem.permissions),
+      role: details.role,
+      roleName: details.roleName,
+      roleColor: details.roleColor,
+      permissions: details.permissions,
       joinedAt: mem.joinedAt,
       createdAt: acc.createdAt
     };
@@ -937,6 +1296,7 @@ export class UserStore {
       const memMap = this.memberships.get(srv.id);
       const mem = memMap?.get(key);
       if (!mem) continue;
+      const details = this.resolveMemberRoleDetails(srv.id, mem);
       result.push({
         id: srv.id,
         name: srv.name,
@@ -945,8 +1305,10 @@ export class UserStore {
         inviteCode: srv.inviteCode,
         isMain: srv.id === DEFAULT_SERVER_ID,
         isOwner: srv.ownerUsername.toLowerCase() === key,
-        role: mem.role,
-        permissions: resolvePermissions(mem.role, mem.permissions),
+        role: details.role,
+        roleName: details.roleName,
+        roleColor: details.roleColor,
+        permissions: details.permissions,
         memberCount: memMap ? memMap.size : 0,
         createdAt: srv.createdAt
       });
@@ -957,28 +1319,31 @@ export class UserStore {
   listServerMembers(serverId) {
     const memMap = this.memberships.get(serverId);
     if (!memMap) return [];
-    const order = { admin: 0, mod: 1, user: 2 };
+    const rankOf = (role) => (role === 'admin' ? 0 : role === 'user' ? 2 : 1);
     const list = [];
     for (const [key, mem] of memMap.entries()) {
       const acc = this.accounts.get(key);
       if (!acc) continue;
+      const details = this.resolveMemberRoleDetails(serverId, mem);
       list.push({
         username: acc.username,
-        role: mem.role,
-        permissions: resolvePermissions(mem.role, mem.permissions),
+        role: details.role,
+        roleName: details.roleName,
+        roleColor: details.roleColor,
+        permissions: details.permissions,
         createdAt: acc.createdAt,
         joinedAt: mem.joinedAt
       });
     }
     return list.sort((a, b) => {
-      if (order[a.role] !== order[b.role]) return order[a.role] - order[b.role];
+      if (rankOf(a.role) !== rankOf(b.role)) return rankOf(a.role) - rankOf(b.role);
       return a.username.localeCompare(b.username, 'pt-BR');
     });
   }
 
   async setMemberRole(serverId, username, nextRole) {
-    if (!VALID_ROLES.has(nextRole)) {
-      return { ok: false, code: 'INVALID_ROLE', error: 'Cargo inválido. Use user, mod ou admin.' };
+    if (!this.isValidServerRole(serverId, nextRole)) {
+      return { ok: false, code: 'INVALID_ROLE', error: 'Cargo inválido.' };
     }
     const key = String(username || '').toLowerCase();
     const acc = this.accounts.get(key);
@@ -999,28 +1364,31 @@ export class UserStore {
         serverId,
         usernameLower: key,
         role: nextRole,
-        permissions: nextRole === 'mod' ? sanitizeModPermissions() : null,
+        permissions: null,
         joinedAt: Date.now()
       };
       this._setMemberLocal(serverId, key, mem);
     } else {
       mem.role = nextRole;
-      mem.permissions = nextRole === 'mod' ? sanitizeModPermissions(mem.permissions) : null;
+      mem.permissions = null;
     }
     await this.persistMember(mem);
 
-    if (serverId === DEFAULT_SERVER_ID) {
+    if (serverId === DEFAULT_SERVER_ID && VALID_ROLES.has(nextRole)) {
       acc.role = nextRole;
-      acc.permissions = mem.permissions;
+      acc.permissions = null;
       await this.persistAccount(key, acc);
     }
 
+    const details = this.resolveMemberRoleDetails(serverId, mem);
     return {
       ok: true,
       account: {
         username: acc.username,
-        role: mem.role,
-        permissions: resolvePermissions(mem.role, mem.permissions),
+        role: details.role,
+        roleName: details.roleName,
+        roleColor: details.roleColor,
+        permissions: details.permissions,
         createdAt: acc.createdAt
       }
     };
@@ -1033,8 +1401,8 @@ export class UserStore {
     if (!acc || !mem) {
       return { ok: false, code: 'ACCOUNT_NOT_FOUND', error: 'Membro não encontrado neste servidor.' };
     }
-    if (mem.role !== 'mod') {
-      return { ok: false, code: 'NOT_A_MOD', error: 'Permissões personalizadas aplicam-se apenas a Moderadores.' };
+    if (mem.role === 'admin' || mem.role === 'user') {
+      return { ok: false, code: 'NOT_A_MOD', error: 'Permissões personalizadas aplicam-se apenas a Moderadores ou cargos personalizados.' };
     }
     mem.permissions = sanitizeModPermissions(rawPermissions);
     await this.persistMember(mem);
@@ -1044,12 +1412,15 @@ export class UserStore {
       await this.persistAccount(key, acc);
     }
 
+    const details = this.resolveMemberRoleDetails(serverId, mem);
     return {
       ok: true,
       account: {
         username: acc.username,
-        role: mem.role,
-        permissions: resolvePermissions(mem.role, mem.permissions),
+        role: details.role,
+        roleName: details.roleName,
+        roleColor: details.roleColor,
+        permissions: details.permissions,
         createdAt: acc.createdAt
       }
     };
@@ -1208,9 +1579,24 @@ export class UserStore {
   }
 
   serializeAccount(account) {
+    const key = String(account.username || '').toLowerCase();
+    const mainMem = this.memberships.get(DEFAULT_SERVER_ID)?.get(key);
+    if (mainMem) {
+      const details = this.resolveMemberRoleDetails(DEFAULT_SERVER_ID, mainMem);
+      return {
+        username: account.username,
+        role: details.role,
+        roleName: details.roleName,
+        roleColor: details.roleColor,
+        permissions: details.permissions,
+        createdAt: account.createdAt
+      };
+    }
     return {
       username: account.username,
       role: account.role,
+      roleName: account.role === 'admin' ? 'Admin' : account.role === 'mod' ? 'Moderador' : 'Usuário',
+      roleColor: account.role === 'admin' ? '#f59e0b' : account.role === 'mod' ? '#38bdf8' : '',
       permissions: resolvePermissions(account.role, account.permissions),
       createdAt: account.createdAt
     };

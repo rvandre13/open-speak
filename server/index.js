@@ -91,7 +91,7 @@ function sendHttpJson(res, statusCode, payload) {
 function hasActorPermission(actor, permKey) {
   if (!actor) return false;
   if (actor.role === 'admin') return true;
-  if (actor.role === 'mod') return Boolean(actor.permissions?.[permKey]);
+  if (actor.role && actor.role !== 'user') return Boolean(actor.permissions?.[permKey]);
   return false;
 }
 
@@ -615,6 +615,8 @@ export function createOpenSpeakServer(overrides = {}) {
     roomManager.ensureServer(targetServerId);
     const sw = roomManager.switchServer(uid, targetServerId, {
       role: member.role,
+      roleName: member.roleName,
+      roleColor: member.roleColor,
       permissions: member.permissions,
       channelId,
       password
@@ -660,7 +662,10 @@ export function createOpenSpeakServer(overrides = {}) {
       activeServer: activeSrvInfo,
       serverName: srv.name,
       role: member.role,
+      roleName: member.roleName,
+      roleColor: member.roleColor,
       permissions: member.permissions,
+      serverRoles: userStore.listServerRoles(targetServerId),
       currentChannelId: sw.channelId,
       channelName: sw.channelName,
       channelMuted: Boolean(sw.channelMuted),
@@ -777,6 +782,8 @@ export function createOpenSpeakServer(overrides = {}) {
             serverId: activeServerId,
             username: account.username,
             role: member.role,
+            roleName: member.roleName,
+            roleColor: member.roleColor,
             permissions: member.permissions,
             channelId: typeof msg.channelId === 'string' ? msg.channelId : null,
             password: typeof msg.password === 'string' ? msg.password : ''
@@ -799,7 +806,10 @@ export function createOpenSpeakServer(overrides = {}) {
             userId,
             username: account.username,
             role: member.role,
+            roleName: member.roleName,
+            roleColor: member.roleColor,
             permissions: member.permissions,
+            serverRoles: userStore.listServerRoles(activeServerId),
             isGlobalAdmin: account.role === 'admin',
             createdAt: account.createdAt,
             storageType: userStore.storageType,
@@ -1077,9 +1087,16 @@ export function createOpenSpeakServer(overrides = {}) {
         case 'create-channel': {
           const actor = roomManager.getUser(userId);
           const sid = actor?.serverId || DEFAULT_SERVER_ID;
-          const wantsPermanent = Boolean(msg.permanent);
           const canManageChannels = hasActorPermission(actor, 'manageChannels');
-          const permanent = wantsPermanent && canManageChannels;
+          if (!canManageChannels) {
+            sendJson(ws, {
+              type: 'error',
+              code: 'FORBIDDEN',
+              message: 'Apenas administradores ou cargos autorizados podem criar salas.'
+            });
+            return;
+          }
+          const permanent = Boolean(msg.permanent);
           const parentId = typeof msg.parentId === 'string' && msg.parentId.trim() ? msg.parentId.trim() : null;
 
           const created = roomManager.createChannel({
@@ -1090,7 +1107,7 @@ export function createOpenSpeakServer(overrides = {}) {
             createdBy: userId,
             permanent,
             parentId,
-            mutedRoom: Boolean(msg.mutedRoom) && canManageChannels
+            mutedRoom: Boolean(msg.mutedRoom)
           });
 
           if (!created.ok) {
@@ -1291,11 +1308,11 @@ export function createOpenSpeakServer(overrides = {}) {
             break;
           }
 
-          if (actor.role !== 'admin' && actor.role !== 'mod') {
+          if (!actor.role || actor.role === 'user') {
             sendJson(ws, {
               type: 'error',
               code: 'FORBIDDEN',
-              message: 'Apenas administradores ou moderadores podem executar esta ação.'
+              message: 'Apenas administradores ou cargos autorizados podem executar esta ação.'
             });
             return;
           }
@@ -1399,11 +1416,11 @@ export function createOpenSpeakServer(overrides = {}) {
           }
 
           if (action === 'kick') {
-            if (!hasActorPermission(actor, 'kickUsers')) {
+            if (!hasActorPermission(actor, 'banUsers')) {
               sendJson(ws, {
                 type: 'error',
                 code: 'FORBIDDEN',
-                message: 'Você não tem permissão para kickar usuários.'
+                message: 'Você não tem permissão de banimentos/kick neste grupo.'
               });
               return;
             }
@@ -1674,6 +1691,35 @@ export function createOpenSpeakServer(overrides = {}) {
             break;
           }
 
+          if (action === 'delete-message') {
+            if (!hasActorPermission(actor, 'deleteMessages')) {
+              sendJson(ws, {
+                type: 'error',
+                code: 'FORBIDDEN',
+                message: 'Você não tem permissão para excluir mensagens.'
+              });
+              return;
+            }
+            const targetChannelId = typeof msg.channelId === 'string' ? msg.channelId.trim() : actor.channelId;
+            const targetCh = roomManager.channels.get(targetChannelId);
+            if (!targetCh || targetCh.serverId !== sid) {
+              sendJson(ws, { type: 'error', code: 'CHANNEL_NOT_FOUND', message: 'Canal não encontrado neste servidor.' });
+              return;
+            }
+            const delMsgRes = roomManager.deleteMessage(targetChannelId, msg.messageId);
+            if (!delMsgRes.ok) {
+              sendJson(ws, { type: 'error', code: delMsgRes.code, message: delMsgRes.error });
+              return;
+            }
+            broadcastChannel(targetChannelId, {
+              type: 'chat-deleted',
+              channelId: targetChannelId,
+              messageId: delMsgRes.messageId,
+              by: actor.nickname
+            });
+            break;
+          }
+
           if (action === 'delete-channel') {
             const targetChannelId = msg.targetChannelId;
             const targetChannel = roomManager.channels.get(targetChannelId);
@@ -1681,17 +1727,11 @@ export function createOpenSpeakServer(overrides = {}) {
               sendJson(ws, { type: 'error', code: 'CHANNEL_NOT_FOUND', message: 'Canal não encontrado neste servidor.' });
               return;
             }
-            const needsManage = targetChannel.permanent || targetChannel.isCategory;
-            const allowed = needsManage
-              ? hasActorPermission(actor, 'manageChannels')
-              : hasActorPermission(actor, 'deleteTempChannels') || hasActorPermission(actor, 'manageChannels');
-            if (!allowed) {
+            if (!hasActorPermission(actor, 'manageChannels')) {
               sendJson(ws, {
                 type: 'error',
                 code: 'FORBIDDEN',
-                message: needsManage
-                  ? 'Apenas administradores (ou moderadores autorizados) podem remover salas permanentes ou categorias.'
-                  : 'Você não tem permissão para remover salas temporárias.'
+                message: 'Você não tem permissão para remover salas ou categorias.'
               });
               return;
             }
@@ -1745,9 +1785,123 @@ export function createOpenSpeakServer(overrides = {}) {
             return;
           }
 
+          if (action === 'list-roles') {
+            sendJson(ws, {
+              type: 'roles-list',
+              serverId: sid,
+              roles: userStore.listServerRoles(sid)
+            });
+            break;
+          }
+
+          if (action === 'create-role') {
+            const res = await userStore.createServerRole(sid, {
+              name: msg.name,
+              color: msg.color,
+              permissions: msg.permissions
+            });
+            if (!res.ok) {
+              sendJson(ws, { type: 'error', code: res.code, message: res.error });
+              return;
+            }
+            sendJson(ws, {
+              type: 'roles-list',
+              serverId: sid,
+              roles: userStore.listServerRoles(sid),
+              notice: `Cargo "${res.role.name}" criado!`
+            });
+            break;
+          }
+
+          if (action === 'update-role') {
+            const res = await userStore.updateServerRole(sid, msg.roleId, {
+              name: msg.name,
+              color: msg.color,
+              permissions: msg.permissions
+            });
+            if (!res.ok) {
+              sendJson(ws, { type: 'error', code: res.code, message: res.error });
+              return;
+            }
+            for (const uname of res.affectedUsernames || []) {
+              const onlineMatches = roomManager.findUsersByUsername(uname, sid);
+              for (const u of onlineMatches) {
+                roomManager.setUserRole(u.id, res.role.id, res.role.permissions, res.role.name, res.role.color);
+                const targetWs = socketsByUserId.get(u.id);
+                if (targetWs) {
+                  sendJson(targetWs, {
+                    type: 'admin-auth',
+                    ok: true,
+                    role: res.role.id,
+                    roleName: res.role.name,
+                    roleColor: res.role.color,
+                    permissions: res.role.permissions,
+                    by: actor.nickname,
+                    permissionsUpdated: true
+                  });
+                }
+              }
+            }
+            broadcastState(sid);
+            sendJson(ws, {
+              type: 'roles-list',
+              serverId: sid,
+              roles: userStore.listServerRoles(sid),
+              notice: `Permissões do cargo "${res.role.name}" salvas!`
+            });
+            sendJson(ws, {
+              type: 'accounts-list',
+              serverId: sid,
+              storageType: userStore.storageType,
+              accounts: sid === DEFAULT_SERVER_ID ? userStore.listAccounts() : userStore.listServerMembers(sid)
+            });
+            break;
+          }
+
+          if (action === 'delete-role') {
+            const res = await userStore.deleteServerRole(sid, msg.roleId);
+            if (!res.ok) {
+              sendJson(ws, { type: 'error', code: res.code, message: res.error });
+              return;
+            }
+            const userPerms = resolvePermissions('user');
+            for (const uname of res.affectedUsernames || []) {
+              const onlineMatches = roomManager.findUsersByUsername(uname, sid);
+              for (const u of onlineMatches) {
+                roomManager.setUserRole(u.id, 'user', userPerms, 'Usuário', '');
+                const targetWs = socketsByUserId.get(u.id);
+                if (targetWs) {
+                  sendJson(targetWs, {
+                    type: 'admin-auth',
+                    ok: true,
+                    role: 'user',
+                    roleName: 'Usuário',
+                    roleColor: '',
+                    permissions: userPerms,
+                    by: actor.nickname
+                  });
+                }
+              }
+            }
+            broadcastState(sid);
+            sendJson(ws, {
+              type: 'roles-list',
+              serverId: sid,
+              roles: userStore.listServerRoles(sid),
+              notice: `Cargo "${res.deletedRoleName}" excluído.`
+            });
+            sendJson(ws, {
+              type: 'accounts-list',
+              serverId: sid,
+              storageType: userStore.storageType,
+              accounts: sid === DEFAULT_SERVER_ID ? userStore.listAccounts() : userStore.listServerMembers(sid)
+            });
+            break;
+          }
+
           if (action === 'set-role') {
             const nextRole = msg.value;
-            if (!VALID_ROLES.has(nextRole)) {
+            if (!userStore.isValidServerRole(sid, nextRole)) {
               sendJson(ws, { type: 'error', code: 'INVALID_ROLE', message: 'Cargo inválido.' });
               return;
             }
@@ -1779,13 +1933,21 @@ export function createOpenSpeakServer(overrides = {}) {
             const nextPerms = storeRes.account.permissions;
             const onlineMatches = roomManager.findUsersByUsername(targetUsername, sid);
             for (const u of onlineMatches) {
-              roomManager.setUserRole(u.id, nextRole, nextPerms);
+              roomManager.setUserRole(
+                u.id,
+                storeRes.account.role,
+                nextPerms,
+                storeRes.account.roleName,
+                storeRes.account.roleColor
+              );
               const targetWs = socketsByUserId.get(u.id);
               if (targetWs) {
                 sendJson(targetWs, {
                   type: 'admin-auth',
                   ok: true,
-                  role: nextRole,
+                  role: storeRes.account.role,
+                  roleName: storeRes.account.roleName,
+                  roleColor: storeRes.account.roleColor,
                   permissions: nextPerms,
                   by: actor.nickname
                 });

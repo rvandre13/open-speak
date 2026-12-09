@@ -1,5 +1,5 @@
-import { AudioEngine } from './audio.js?v=18';
-import { RtcManager } from './rtc.js?v=18';
+import { AudioEngine } from './audio.js?v=19';
+import { RtcManager } from './rtc.js?v=19';
 
 const PREFS_KEY = 'openspeak_prefs_v1';
 const AUDIO_MIGRATION_VERSION = 3;
@@ -83,24 +83,42 @@ function loadPrefs() {
 }
 
 const MOD_PERMISSION_LABELS = [
-  ['moveUsers', 'Mover usuários entre salas'],
-  ['serverMute', 'Mutar / liberar microfone'],
-  ['kickUsers', 'Kickar usuários'],
-  ['banUsers', 'Banir / desbanir (IP)'],
-  ['deleteTempChannels', 'Remover salas temporárias'],
-  ['manageChannels', 'Criar / gerenciar categorias e salas fixas']
+  ['manageChannels', 'Criar e gerenciar categorias e salas'],
+  ['moveUsers', 'Mover pessoas entre salas'],
+  ['serverMute', 'Mutar pessoas para todos'],
+  ['banUsers', 'Banimentos (kickar e banir/desbanir)'],
+  ['deleteMessages', 'Excluir mensagens do chat / lobby']
 ];
 
 function canModerateTarget(actorRole, targetRole) {
   if (actorRole === 'admin') return true;
-  if (actorRole === 'mod') return targetRole === 'user';
+  if (actorRole && actorRole !== 'user') return targetRole === 'user';
   return false;
 }
 
 function hasPerm(permKey) {
   if (state.role === 'admin') return true;
-  if (state.role === 'mod') return Boolean(state.permissions?.[permKey]);
+  if (state.role && state.role !== 'user') return Boolean(state.permissions?.[permKey]);
   return false;
+}
+
+function createRoleBadgeEl(role, roleName = '', roleColor = '') {
+  if (!role || role === 'user') return null;
+  if (role === 'admin') {
+    const tag = document.createElement('span');
+    tag.className = 'admin-badge';
+    tag.textContent = 'ADMIN';
+    return tag;
+  }
+  const tag = document.createElement('span');
+  tag.className = 'custom-role-badge';
+  const label = role === 'mod' && (!roleName || roleName === 'Moderador') ? 'MOD' : roleName || 'MOD';
+  tag.textContent = label;
+  const color = /^#[0-9a-fA-F]{6}$/.test(roleColor || '') ? roleColor : '#38bdf8';
+  tag.style.color = color;
+  tag.style.borderColor = `${color}66`;
+  tag.style.background = `${color}22`;
+  return tag;
 }
 
 function formatFileSize(bytes) {
@@ -436,10 +454,16 @@ const el = {
   dbStorageBadge: document.getElementById('db-storage-badge'),
   adminTabsBar: document.getElementById('admin-tabs-bar'),
   btnAdminTabAccounts: document.getElementById('btn-admin-tab-accounts'),
+  btnAdminTabRoles: document.getElementById('btn-admin-tab-roles'),
   btnAdminTabServers: document.getElementById('btn-admin-tab-servers'),
   adminTabAccounts: document.getElementById('admin-tab-accounts'),
+  adminTabRoles: document.getElementById('admin-tab-roles'),
   adminTabBans: document.getElementById('admin-tab-bans'),
   adminTabServers: document.getElementById('admin-tab-servers'),
+  formCreateRole: document.getElementById('form-create-role'),
+  inputNewRoleName: document.getElementById('input-new-role-name'),
+  newRoleColors: document.getElementById('new-role-colors'),
+  rolesList: document.getElementById('roles-list'),
   inputServerDbSearch: document.getElementById('input-server-db-search'),
   allServersList: document.getElementById('all-servers-list'),
   adminServerInviteBox: document.getElementById('admin-server-invite-box'),
@@ -488,7 +512,11 @@ const state = {
   renamingServerId: null,
   userId: null,
   role: 'user',
+  roleName: 'Usuário',
+  roleColor: '',
   permissions: {},
+  serverRoles: [],
+  newRoleColor: '#a855f7',
   currentChannelId: null,
   serverState: { channels: [], totalUsers: 0 },
   collapsedCategories: new Set(),
@@ -855,16 +883,15 @@ function updateVoiceModeLabel() {
 }
 
 function syncAdminButton() {
-  // Botão na Barra Superior 1 é exclusivo do Administrador Dono do Aplicativo
-  el.btnAdmin.classList.toggle('btn-admin-active', Boolean(state.isGlobalAdmin));
+  // Botão na Barra Superior 1 é ESTRITAMENTE exclusivo do Administrador Dono do Aplicativo
+  const showGlobalAdminBtn = Boolean(state.connected && state.isGlobalAdmin);
+  el.btnAdmin.classList.toggle('hidden', !showGlobalAdminBtn);
+  el.btnAdmin.classList.toggle('btn-admin-active', showGlobalAdminBtn);
   el.btnAdmin.classList.remove('btn-mod-active');
 
-  if (state.isGlobalAdmin) {
+  if (showGlobalAdminBtn) {
     el.btnAdmin.textContent = 'ADMIN APP';
     el.btnAdmin.title = 'Painel Global do Aplicativo (Banco de Contas + Servidores da Comunidade)';
-  } else {
-    el.btnAdmin.textContent = 'Admin';
-    el.btnAdmin.title = 'Ativar token de Administrador do Aplicativo';
   }
 
   if (state.connected && state.username) {
@@ -875,8 +902,12 @@ function syncAdminButton() {
     el.btnAccount.classList.add('hidden');
   }
 
+  const canManageChannels = Boolean(state.connected && hasPerm('manageChannels'));
   if (el.btnNewCategory) {
-    el.btnNewCategory.classList.toggle('hidden', !(state.connected && hasPerm('manageChannels')));
+    el.btnNewCategory.classList.toggle('hidden', !canManageChannels);
+  }
+  if (el.btnNewChannel) {
+    el.btnNewChannel.classList.toggle('hidden', !canManageChannels);
   }
 }
 
@@ -900,12 +931,18 @@ function populateProfileModal() {
   if (state.role === 'admin') {
     el.profileRoleBadge.textContent = 'ADMIN';
     el.profileRoleBadge.className = 'admin-badge';
-  } else if (state.role === 'mod') {
-    el.profileRoleBadge.textContent = 'MOD';
-    el.profileRoleBadge.className = 'mod-badge';
+    el.profileRoleBadge.removeAttribute('style');
+  } else if (state.role && state.role !== 'user') {
+    el.profileRoleBadge.textContent = state.roleName || 'Moderador';
+    el.profileRoleBadge.className = 'custom-role-badge';
+    const c = /^#[0-9a-fA-F]{6}$/.test(state.roleColor || '') ? state.roleColor : '#38bdf8';
+    el.profileRoleBadge.style.color = c;
+    el.profileRoleBadge.style.borderColor = `${c}66`;
+    el.profileRoleBadge.style.background = `${c}22`;
   } else {
     el.profileRoleBadge.textContent = 'Usuário Comum';
     el.profileRoleBadge.className = 'mono-badge';
+    el.profileRoleBadge.removeAttribute('style');
   }
 
   if (state.createdAt) {
@@ -1068,7 +1105,7 @@ function getServerGradient(serverId) {
 function syncActiveServerInviteUi() {
   const srv = state.activeServer;
   const isGroupAdmin = state.connected && state.role === 'admin';
-  const isGroupMod = state.connected && state.role === 'mod';
+  const isGroupStaff = state.connected && Boolean(state.role && state.role !== 'user' && state.role !== 'admin');
   const canDeleteGroup = state.connected && Boolean(srv && !srv.isMain && (srv.isOwner || state.isGlobalAdmin));
 
   if (el.groupBarIcon) {
@@ -1079,7 +1116,17 @@ function syncActiveServerInviteUi() {
     el.btnCopyServerInvite.classList.toggle('hidden', !(state.connected && srv?.inviteCode));
   }
   if (el.groupModPill) {
-    el.groupModPill.classList.toggle('hidden', !isGroupMod);
+    el.groupModPill.classList.toggle('hidden', !isGroupStaff);
+    if (isGroupStaff) {
+      const label = state.role === 'mod' && (!state.roleName || state.roleName === 'Moderador')
+        ? 'MOD DO GRUPO'
+        : state.roleName || 'MOD';
+      el.groupModPill.textContent = label;
+      const c = /^#[0-9a-fA-F]{6}$/.test(state.roleColor || '') ? state.roleColor : '#38bdf8';
+      el.groupModPill.style.color = c;
+      el.groupModPill.style.borderColor = `${c}66`;
+      el.groupModPill.style.background = `${c}22`;
+    }
   }
   if (el.btnGroupAdmin) {
     el.btnGroupAdmin.classList.toggle('hidden', !isGroupAdmin);
@@ -1104,15 +1151,15 @@ function syncActiveServerInviteUi() {
   if (el.dbStorageBadge) {
     el.dbStorageBadge.classList.toggle('hidden', !showAppDbMode);
   }
+  if (el.btnAdminTabRoles) {
+    el.btnAdminTabRoles.classList.toggle('hidden', state.role !== 'admin');
+  }
   if (el.btnAdminTabServers) {
     el.btnAdminTabServers.classList.toggle('hidden', !showAppDbMode);
   }
-  if (el.adminTabsBar) {
-    el.adminTabsBar.classList.toggle('cols-3', showAppDbMode);
-  }
   if (el.btnAdminTabAccounts) {
     el.btnAdminTabAccounts.textContent =
-      showAppDbMode && state.activeServerId === 'main' ? 'Contas no Banco' : 'Membros & Líderes';
+      showAppDbMode && state.activeServerId === 'main' ? 'Contas no Banco' : 'Membros & Cargos';
   }
   if (el.adminPanelTitle) {
     el.adminPanelTitle.textContent = showAppDbMode
@@ -1378,7 +1425,10 @@ function connectWebSocket() {
         state.userId = msg.userId;
         state.username = msg.username || state.username;
         state.role = msg.role || 'user';
+        state.roleName = msg.roleName || (state.role === 'admin' ? 'Admin' : state.role === 'mod' ? 'Moderador' : 'Usuário');
+        state.roleColor = msg.roleColor || '';
         state.permissions = msg.permissions || {};
+        state.serverRoles = Array.isArray(msg.serverRoles) ? msg.serverRoles : [];
         state.isGlobalAdmin = Boolean(msg.isGlobalAdmin);
         state.activeServerId = msg.activeServerId || 'main';
         state.activeServer = msg.activeServer || null;
@@ -1454,7 +1504,10 @@ function connectWebSocket() {
         state.activeServer = msg.activeServer || null;
         if (Array.isArray(msg.servers)) state.servers = msg.servers;
         state.role = msg.role || 'user';
+        state.roleName = msg.roleName || (state.role === 'admin' ? 'Admin' : state.role === 'mod' ? 'Moderador' : 'Usuário');
+        state.roleColor = msg.roleColor || '';
         state.permissions = msg.permissions || {};
+        state.serverRoles = Array.isArray(msg.serverRoles) ? msg.serverRoles : [];
         state.currentChannelId = msg.currentChannelId;
         state.serverState = msg.state;
         audio.setServerMuted(false);
@@ -1564,7 +1617,10 @@ function connectWebSocket() {
       }
 
       case 'admin-auth': {
-        state.role = msg.role === 'admin' || msg.role === 'mod' ? msg.role : 'user';
+        state.role = typeof msg.role === 'string' && msg.role.trim() ? msg.role.trim() : 'user';
+        state.roleName =
+          msg.roleName || (state.role === 'admin' ? 'Admin' : state.role === 'mod' ? 'Moderador' : 'Usuário');
+        state.roleColor = msg.roleColor || '';
         if (typeof msg.isGlobalAdmin === 'boolean') {
           state.isGlobalAdmin = msg.isGlobalAdmin;
         }
@@ -1579,23 +1635,32 @@ function connectWebSocket() {
         syncActiveServerInviteUi();
         closeModal('modal-admin');
         renderChannelTree();
+        syncChatDeleteButtons();
         if (msg.permissionsUpdated) {
-          showToast(`Suas permissões de Moderador foram atualizadas por ${msg.by || 'Admin'}!`);
+          showToast(`Suas permissões (${state.roleName}) foram atualizadas por ${msg.by || 'Admin'}!`);
         } else if (state.role === 'admin') {
           showToast(
             msg.by
               ? `Você foi promovido a Admin por ${msg.by}!`
-              : 'Admin ativo! Clique em ADMIN no topo para gerenciar contas e cargos.'
+              : 'Admin ativo!'
           );
-        } else if (state.role === 'mod') {
+        } else if (state.role !== 'user') {
           showToast(
             msg.by
-              ? `Você agora é Moderador (definido por ${msg.by})!`
-              : 'Cargo de Moderador ativo!'
+              ? `Você recebeu o cargo "${state.roleName}" (definido por ${msg.by})!`
+              : `Cargo "${state.roleName}" ativo!`
           );
         } else {
           showToast('Seu cargo agora é Usuário Comum.');
         }
+        break;
+      }
+
+      case 'roles-list': {
+        state.serverRoles = Array.isArray(msg.roles) ? msg.roles : [];
+        if (msg.notice) showToast(msg.notice);
+        renderRolesList();
+        renderAccountsList();
         break;
       }
 
@@ -1688,6 +1753,14 @@ function connectWebSocket() {
       case 'chat': {
         if (msg.channelId === state.currentChannelId && msg.message) {
           appendChatMessage(msg.message);
+        }
+        break;
+      }
+
+      case 'chat-deleted': {
+        if (msg.channelId === state.currentChannelId && msg.messageId) {
+          const msgNode = el.chatMessages.querySelector(`[data-message-id="${msg.messageId}"]`);
+          if (msgNode) msgNode.remove();
         }
         break;
       }
@@ -2109,7 +2182,7 @@ function createRoomNode(ch) {
     for (const user of ch.users) {
       const isSelf = user.id === state.userId;
       const inMyChannel = ch.id === state.currentChannelId;
-      const canDrag = isSelf || (hasPerm('moveUsers') && canModerateTarget(state.role, user.role));
+      const canDrag = hasPerm('moveUsers') && (isSelf || canModerateTarget(state.role, user.role));
 
       const li = document.createElement('li');
       li.className = `user-row${canDrag ? ' draggable-user' : ''}`;
@@ -2167,16 +2240,9 @@ function createRoomNode(ch) {
 
       uLeft.append(dot, nick);
 
-      if (user.role === 'admin') {
-        const adminTag = document.createElement('span');
-        adminTag.className = 'admin-badge';
-        adminTag.textContent = 'ADMIN';
-        uLeft.appendChild(adminTag);
-      } else if (user.role === 'mod') {
-        const modTag = document.createElement('span');
-        modTag.className = 'mod-badge';
-        modTag.textContent = 'MOD';
-        uLeft.appendChild(modTag);
+      const roleBadge = createRoleBadgeEl(user.role, user.roleName, user.roleColor);
+      if (roleBadge) {
+        uLeft.appendChild(roleBadge);
       }
 
       if (isSelf) {
@@ -2500,16 +2566,9 @@ function openUserContextMenu(user, channel, x, y) {
   title.textContent = user.nickname;
   header.appendChild(title);
 
-  if (user.role === 'admin') {
-    const tag = document.createElement('span');
-    tag.className = 'admin-badge';
-    tag.textContent = 'ADMIN';
-    header.appendChild(tag);
-  } else if (user.role === 'mod') {
-    const tag = document.createElement('span');
-    tag.className = 'mod-badge';
-    tag.textContent = 'MOD';
-    header.appendChild(tag);
+  const ctxRoleBadge = createRoleBadgeEl(user.role, user.roleName, user.roleColor);
+  if (ctxRoleBadge) {
+    header.appendChild(ctxRoleBadge);
   }
   frag.appendChild(header);
 
@@ -2599,7 +2658,7 @@ function openUserContextMenu(user, channel, x, y) {
   const canMod = canModerateTarget(state.role, user.role);
   const canMove = canMod && hasPerm('moveUsers');
   const canSrvMute = canMod && hasPerm('serverMute');
-  const canKick = canMod && hasPerm('kickUsers');
+  const canKick = canMod && hasPerm('banUsers');
   const canBan = canMod && hasPerm('banUsers');
   const canChangeRole = state.role === 'admin';
 
@@ -2684,35 +2743,37 @@ function openUserContextMenu(user, channel, x, y) {
     }
 
     if (canChangeRole) {
-      const btnModRole = document.createElement('button');
-      btnModRole.type = 'button';
-      btnModRole.className = 'ctx-item';
-      btnModRole.textContent = user.role === 'mod' ? 'Rebaixar para Usuário' : 'Tornar Moderador';
-      btnModRole.addEventListener('click', () => {
-        sendWs({
-          type: 'admin-action',
-          action: 'set-role',
-          targetUserId: user.id,
-          value: user.role === 'mod' ? 'user' : 'mod'
-        });
-        closeContextMenu();
-      });
-      frag.appendChild(btnModRole);
+      const roleLabel = document.createElement('div');
+      roleLabel.className = 'ctx-section-label';
+      roleLabel.textContent = 'Definir cargo:';
+      frag.appendChild(roleLabel);
 
-      const btnAdminRole = document.createElement('button');
-      btnAdminRole.type = 'button';
-      btnAdminRole.className = 'ctx-item';
-      btnAdminRole.textContent = user.role === 'admin' ? 'Remover Admin' : 'Promover a Admin';
-      btnAdminRole.addEventListener('click', () => {
-        sendWs({
-          type: 'admin-action',
-          action: 'set-role',
-          targetUserId: user.id,
-          value: user.role === 'admin' ? 'user' : 'admin'
+      const roleOptions = [
+        { id: 'user', name: 'Usuário' },
+        ...(state.serverRoles.length
+          ? state.serverRoles.map((r) => ({ id: r.id, name: r.name }))
+          : [{ id: 'mod', name: 'Moderador' }]),
+        { id: 'admin', name: 'Admin' }
+      ];
+
+      for (const opt of roleOptions) {
+        const isCurrent = user.role === opt.id;
+        const btnRole = document.createElement('button');
+        btnRole.type = 'button';
+        btnRole.className = 'ctx-item';
+        btnRole.textContent = isCurrent ? `✓ ${opt.name}` : opt.name;
+        btnRole.disabled = isCurrent;
+        btnRole.addEventListener('click', () => {
+          sendWs({
+            type: 'admin-action',
+            action: 'set-role',
+            targetUserId: user.id,
+            value: opt.id
+          });
+          closeContextMenu();
         });
-        closeContextMenu();
-      });
-      frag.appendChild(btnAdminRole);
+        frag.appendChild(btnRole);
+      }
     }
 
     if (canKick || canBan) {
@@ -2922,11 +2983,7 @@ function openChannelContextMenu(channel, x, y) {
     frag.appendChild(moveList);
   }
 
-  const canDeleteChannel =
-    channel.id !== 'lobby' &&
-    (channel.permanent
-      ? hasPerm('manageChannels')
-      : hasPerm('deleteTempChannels') || hasPerm('manageChannels'));
+  const canDeleteChannel = channel.id !== 'lobby' && hasPerm('manageChannels');
 
   if (canDeleteChannel) {
     const div = document.createElement('div');
@@ -2991,16 +3048,9 @@ function renderAccountsList() {
     nameEl.textContent = acc.username;
     titleLine.append(statusDot, nameEl);
 
-    if (acc.role === 'admin') {
-      const b = document.createElement('span');
-      b.className = 'admin-badge';
-      b.textContent = 'ADMIN';
-      titleLine.appendChild(b);
-    } else if (acc.role === 'mod') {
-      const b = document.createElement('span');
-      b.className = 'mod-badge';
-      b.textContent = 'MOD';
-      titleLine.appendChild(b);
+    const accRoleBadge = createRoleBadgeEl(acc.role, acc.roleName, acc.roleColor);
+    if (accRoleBadge) {
+      titleLine.appendChild(accRoleBadge);
     }
 
     if (isSelfAcc) {
@@ -3025,11 +3075,14 @@ function renderAccountsList() {
 
     const select = document.createElement('select');
     select.disabled = isSelfAcc;
-    for (const [val, label] of [
+    const roleChoices = [
       ['user', 'Usuário'],
-      ['mod', 'Moderador'],
+      ...(state.serverRoles.length
+        ? state.serverRoles.map((r) => [r.id, r.name])
+        : [['mod', 'Moderador']]),
       ['admin', 'Admin']
-    ]) {
+    ];
+    for (const [val, label] of roleChoices) {
       const opt = document.createElement('option');
       opt.value = val;
       opt.textContent = label;
@@ -3047,12 +3100,12 @@ function renderAccountsList() {
     });
     controls.appendChild(select);
 
-    if (acc.role === 'mod') {
+    if (acc.role && acc.role !== 'user' && acc.role !== 'admin') {
       const btnPerms = document.createElement('button');
       btnPerms.type = 'button';
       btnPerms.className = 'btn-secondary btn-sm';
       btnPerms.textContent = 'Permissões';
-      btnPerms.title = `Configurar permissões do moderador ${acc.username}`;
+      btnPerms.title = `Personalizar permissões individuais de ${acc.username}`;
       btnPerms.addEventListener('click', () => {
         state.editingPermsTarget = state.editingPermsTarget === acc.username ? null : acc.username;
         state.resetPasswordTarget = null;
@@ -3096,7 +3149,7 @@ function renderAccountsList() {
     top.append(info, controls);
     row.appendChild(top);
 
-    if (acc.role === 'mod' && state.editingPermsTarget === acc.username) {
+    if (acc.role && acc.role !== 'user' && acc.role !== 'admin' && state.editingPermsTarget === acc.username) {
       const permsBox = document.createElement('form');
       permsBox.className = 'mod-perms-box';
 
@@ -3182,6 +3235,148 @@ function renderAccountsList() {
     }
 
     el.accountsList.appendChild(row);
+  }
+}
+
+function renderRolesList() {
+  if (!el.rolesList) return;
+  el.rolesList.replaceChildren();
+
+  const roles = state.serverRoles.length
+    ? state.serverRoles
+    : [
+        {
+          id: 'mod',
+          name: 'Moderador',
+          color: '#38bdf8',
+          isSystem: true,
+          permissions: {
+            manageChannels: false,
+            moveUsers: true,
+            serverMute: true,
+            banUsers: false,
+            deleteMessages: true
+          }
+        }
+      ];
+
+  const PALETTE = ['#38bdf8', '#a855f7', '#22c55e', '#f59e0b', '#f97316', '#ec4899', '#ef4444'];
+
+  for (const role of roles) {
+    const card = document.createElement('form');
+    card.className = 'role-card';
+
+    const header = document.createElement('div');
+    header.className = 'role-card-header';
+
+    const titleWrap = document.createElement('div');
+    titleWrap.className = 'role-card-title';
+
+    const dot = document.createElement('span');
+    dot.className = 'role-color-dot';
+    dot.style.background = role.color || '#38bdf8';
+    titleWrap.appendChild(dot);
+
+    const badge = createRoleBadgeEl(role.id, role.name, role.color);
+    if (badge) titleWrap.appendChild(badge);
+
+    if (role.isSystem || role.id === 'mod') {
+      const sysTag = document.createElement('span');
+      sysTag.className = 'muted-text';
+      sysTag.style.fontSize = '11px';
+      sysTag.textContent = 'Cargo pré-existente do grupo';
+      titleWrap.appendChild(sysTag);
+    }
+
+    const headerActions = document.createElement('div');
+    headerActions.className = 'row-gap';
+
+    let selectedColor = role.color || '#38bdf8';
+    const swatches = document.createElement('div');
+    swatches.className = 'role-color-swatches';
+    for (const c of PALETTE) {
+      const sw = document.createElement('button');
+      sw.type = 'button';
+      sw.className = `color-swatch${c.toLowerCase() === selectedColor.toLowerCase() ? ' active' : ''}`;
+      sw.style.background = c;
+      sw.title = 'Mudar cor do cargo';
+      sw.addEventListener('click', () => {
+        selectedColor = c;
+        dot.style.background = c;
+        if (badge) {
+          badge.style.color = c;
+          badge.style.borderColor = `${c}66`;
+          badge.style.background = `${c}22`;
+        }
+        swatches.querySelectorAll('.color-swatch').forEach((b) => b.classList.toggle('active', b === sw));
+      });
+      swatches.appendChild(sw);
+    }
+    headerActions.appendChild(swatches);
+
+    if (!role.isSystem && role.id !== 'mod') {
+      const btnDel = document.createElement('button');
+      btnDel.type = 'button';
+      btnDel.className = 'btn-danger-sm';
+      btnDel.textContent = 'Excluir';
+      btnDel.addEventListener('click', () => {
+        if (window.confirm(`Excluir o cargo "${role.name}"? Os membros com este cargo voltarão a ser Usuário Comum.`)) {
+          sendWs({ type: 'admin-action', action: 'delete-role', roleId: role.id });
+        }
+      });
+      headerActions.appendChild(btnDel);
+    }
+
+    header.append(titleWrap, headerActions);
+
+    const grid = document.createElement('div');
+    grid.className = 'mod-perms-grid';
+    const checks = {};
+
+    for (const [key, label] of MOD_PERMISSION_LABELS) {
+      const lbl = document.createElement('label');
+      lbl.className = 'checkbox-row';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = Boolean(role.permissions?.[key]);
+      checks[key] = cb;
+      const txt = document.createElement('span');
+      txt.textContent = label;
+      lbl.append(cb, txt);
+      grid.appendChild(lbl);
+    }
+
+    const footer = document.createElement('div');
+    footer.className = 'row-between';
+
+    const hint = document.createElement('span');
+    hint.className = 'hint-text';
+    hint.textContent = 'As alterações aplicam em tempo real para todos com este cargo.';
+
+    const btnSave = document.createElement('button');
+    btnSave.type = 'submit';
+    btnSave.className = 'btn-primary btn-sm';
+    btnSave.textContent = 'Salvar permissões';
+
+    footer.append(hint, btnSave);
+
+    card.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const nextPerms = {};
+      for (const [key] of MOD_PERMISSION_LABELS) {
+        nextPerms[key] = Boolean(checks[key].checked);
+      }
+      sendWs({
+        type: 'admin-action',
+        action: 'update-role',
+        roleId: role.id,
+        color: selectedColor,
+        permissions: nextPerms
+      });
+    });
+
+    card.append(header, grid, footer);
+    el.rolesList.appendChild(card);
   }
 }
 
@@ -3380,9 +3575,17 @@ function appendLinkifiedText(container, text) {
   }
 }
 
+function syncChatDeleteButtons() {
+  const canDel = hasPerm('deleteMessages');
+  el.chatMessages.querySelectorAll('.chat-del-btn').forEach((btn) => {
+    btn.classList.toggle('hidden', !canDel);
+  });
+}
+
 function appendChatMessage(message) {
   const wrap = document.createElement('div');
   wrap.className = 'chat-msg';
+  if (message.id) wrap.dataset.messageId = message.id;
 
   const head = document.createElement('div');
   head.className = 'chat-msg-head';
@@ -3396,6 +3599,24 @@ function appendChatMessage(message) {
   time.textContent = formatTime(message.timestamp);
 
   head.append(author, time);
+
+  if (message.id) {
+    const btnDel = document.createElement('button');
+    btnDel.type = 'button';
+    btnDel.className = `chat-del-btn${hasPerm('deleteMessages') ? '' : ' hidden'}`;
+    btnDel.textContent = '🗑';
+    btnDel.title = 'Excluir mensagem';
+    btnDel.addEventListener('click', () => {
+      sendWs({
+        type: 'admin-action',
+        action: 'delete-message',
+        channelId: message.channelId || state.currentChannelId,
+        messageId: message.id
+      });
+    });
+    head.appendChild(btnDel);
+  }
+
   wrap.appendChild(head);
 
   if (message.text) {
@@ -3618,8 +3839,13 @@ function selectAdminTab(tab) {
     b.classList.toggle('active', b.dataset.adminTab === tab);
   });
   el.adminTabAccounts.classList.toggle('hidden', tab !== 'accounts');
+  el.adminTabRoles?.classList.toggle('hidden', tab !== 'roles');
   el.adminTabBans.classList.toggle('hidden', tab !== 'bans');
   el.adminTabServers?.classList.toggle('hidden', tab !== 'servers-db');
+  if (tab === 'roles' && state.role === 'admin') {
+    sendWs({ type: 'admin-action', action: 'list-roles' });
+    renderRolesList();
+  }
   if (tab === 'servers-db' && state.isGlobalAdmin) {
     sendWs({ type: 'admin-action', action: 'list-all-servers' });
   }
@@ -3627,6 +3853,28 @@ function selectAdminTab(tab) {
 
 document.querySelectorAll('[data-admin-tab]').forEach((btn) => {
   btn.addEventListener('click', () => selectAdminTab(btn.dataset.adminTab));
+});
+
+el.newRoleColors?.querySelectorAll('[data-role-color]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    state.newRoleColor = btn.dataset.roleColor || '#a855f7';
+    el.newRoleColors.querySelectorAll('[data-role-color]').forEach((b) => {
+      b.classList.toggle('active', b === btn);
+    });
+  });
+});
+
+el.formCreateRole?.addEventListener('submit', (e) => {
+  e.preventDefault();
+  const name = el.inputNewRoleName.value.trim();
+  if (name.length < 2) return;
+  sendWs({
+    type: 'admin-action',
+    action: 'create-role',
+    name,
+    color: state.newRoleColor || '#a855f7'
+  });
+  el.inputNewRoleName.value = '';
 });
 
 el.inputServerDbSearch?.addEventListener('input', () => {
@@ -3751,6 +3999,7 @@ function openAdminPanel(mode) {
   state.adminModalMode = mode === 'app' && state.isGlobalAdmin ? 'app' : 'group';
   syncActiveServerInviteUi();
   if (state.role === 'admin') {
+    sendWs({ type: 'admin-action', action: 'list-roles' });
     sendWs({ type: 'admin-action', action: 'list-accounts' });
     sendWs({ type: 'admin-action', action: 'list-bans' });
   }
@@ -3959,6 +4208,10 @@ function openNewChannelModal(preselectedCategoryId = '') {
     return;
   }
   const canManage = hasPerm('manageChannels');
+  if (!canManage) {
+    showToast('Apenas administradores ou cargos autorizados podem criar salas.', true);
+    return;
+  }
   const categories = (state.serverState.channels || []).filter((c) => c.isCategory);
 
   el.inputChannelName.value = '';

@@ -8,6 +8,12 @@
 
 ---
 
+## Concluído (`v2.2.0`)
+- [x] **Bloqueio de usuários comuns para criar/mover salas ou pessoas:** apenas Admins e cargos com permissão configurada podem criar/editar/mover salas, categorias ou usuários.
+- [x] **Sistema completo de Cargos & aba `Permissões` no Admin do Grupo:** cargo **`Moderador`** pré-existente + criação/edição/exclusão de cargos personalizados com cor, badges na árvore de canais e 5 permissões configuráveis em tempo real (**Criar categorias/salas**, **Mover pessoas**, **Mutar para todos**, **Banimentos** e **Excluir mensagens do chat/lobby**).
+- [x] **Exclusão de mensagens do chat/lobby em tempo real** (`🗑`) para cargos autorizados + **botão `Admin` da barra superior oculto para usuários comuns** (visível exclusivamente para o Admin Dono do App).
+- [x] **Categoria `Lobby` + sala `Lobby` geradas automaticamente** ao criar um servidor novo (ambas editáveis e apagáveis).
+
 ## Concluído (`v2.1.0`)
 - [x] **Segunda barra exclusiva do grupo atual** (nome do grupo, status Conectado, online no grupo, `🔗 Copiar link`, `⚙ Admin do Grupo`, `Renomear` e `Excluir Grupo`), deixando a barra superior limpa e dedicada ao app e ao **ADMIN APP**.
 - [x] **Exclusão de servidor em tempo real para TODOS os membros** (remove da barra lateral até de quem estava em outro grupo) + **janela de aviso de Link de Convite Expirado** tanto no `/join` quanto dentro do app.

@@ -152,10 +152,10 @@ test('Open Speak: cadastro, login, WASM, canais com senha, chat e sinalização 
   assert.equal(authErr.code, 'AUTH_REQUIRED');
   assert.equal(await anon.waitClose(), 4002);
 
-  // 3. Cadastro e login de Alice e Bob
-  const aliceReg = await registerUser(url, { username: 'Alice', password: 'pass1' });
+  // 3. Cadastro e login de Alice (Admin) e Bob (Usuário Comum)
+  const aliceReg = await registerUser(url, { username: 'Alice', password: 'pass1', adminToken: 'secret-admin-123' });
   assert.equal(aliceReg.status, 201);
-  assert.equal(aliceReg.user.role, 'user');
+  assert.equal(aliceReg.user.role, 'admin');
 
   const dupReg = await registerUser(url, { username: 'alice', password: 'pass2' });
   assert.equal(dupReg.status, 400);
@@ -163,6 +163,7 @@ test('Open Speak: cadastro, login, WASM, canais com senha, chat e sinalização 
 
   const bobReg = await registerUser(url, { username: 'Bob', password: 'pass2' });
   assert.equal(bobReg.status, 201);
+  assert.equal(bobReg.user.role, 'user');
 
   const bobLogin = await loginUser(url, { username: 'Bob', password: 'pass2' });
   assert.equal(bobLogin.status, 200);
@@ -192,7 +193,11 @@ test('Open Speak: cadastro, login, WASM, canais com senha, chat e sinalização 
   const signalAtAlice = await alice.waitFor((m) => m.type === 'signal');
   assert.equal(signalAtAlice.fromId, bobWelcome.userId);
 
-  // 5. Canal temporário com senha + isolamento de chat/sinalização
+  // 5. Usuário comum (Bob) NÃO pode criar sala; Admin (Alice) cria canal temporário com senha
+  bob.send({ type: 'create-channel', name: 'Sala Proibida' });
+  const bobCreateErr = await bob.waitFor((m) => m.type === 'error' && m.code === 'FORBIDDEN');
+  assert.equal(bobCreateErr.code, 'FORBIDDEN');
+
   alice.send({
     type: 'create-channel',
     name: 'Squad Secreto',
@@ -451,7 +456,7 @@ test('Open Speak: categorias em árvore, permissões granulares de moderador e m
     type: 'admin-action',
     action: 'set-permissions',
     username: 'ModPerms',
-    permissions: { moveUsers: false, serverMute: true, kickUsers: false, banUsers: false, deleteTempChannels: false, manageChannels: false }
+    permissions: { manageChannels: false, moveUsers: false, serverMute: true, banUsers: false, deleteMessages: true }
   });
   const updatedModAuth = await mod.waitFor((m) => m.type === 'admin-auth' && m.permissionsUpdated === true);
   assert.equal(updatedModAuth.permissions.moveUsers, false);
@@ -639,6 +644,61 @@ test('Open Speak v2.0: servidores individuais estilo Discord, convites, isolamen
   // Maria tenta ativar speaking na sala mutada -> servidor bloqueia speaking=false
   maria.send({ type: 'user-state', speaking: true });
   await joao.expectNoMessage((m) => m.type === 'speaking' && m.userId === mariaJoined.user?.id && m.speaking === true, 120);
+
+  // 4c. Sistema de Cargos & Permissões (Moderador pré-existente + Cargo personalizado + Excluir mensagens)
+  joao.send({ type: 'admin-action', action: 'list-roles' });
+  const initialRoles = await joao.waitFor((m) => m.type === 'roles-list');
+  assert.ok(initialRoles.roles.some((r) => r.id === 'mod' && r.name === 'Moderador' && r.isSystem));
+
+  // Não é possível excluir o cargo Moderador padrão
+  joao.send({ type: 'admin-action', action: 'delete-role', roleId: 'mod' });
+  const delModDenied = await joao.waitFor((m) => m.type === 'error' && m.code === 'CANNOT_DELETE_SYSTEM_ROLE');
+  assert.equal(delModDenied.code, 'CANNOT_DELETE_SYSTEM_ROLE');
+
+  // João cria cargo personalizado "Sub-Líder" com permissão de excluir mensagens e mover, mas SEM criar salas
+  joao.send({
+    type: 'admin-action',
+    action: 'create-role',
+    name: 'Sub-Líder',
+    color: '#a855f7',
+    permissions: { manageChannels: false, moveUsers: true, serverMute: false, banUsers: false, deleteMessages: true }
+  });
+  const rolesAfterCreate = await joao.waitFor(
+    (m) => m.type === 'roles-list' && m.roles.some((r) => r.name === 'Sub-Líder')
+  );
+  const subLeaderRole = rolesAfterCreate.roles.find((r) => r.name === 'Sub-Líder');
+  assert.equal(subLeaderRole.color, '#a855f7');
+
+  // João atribui o cargo "Sub-Líder" para Maria
+  joao.send({ type: 'admin-action', action: 'set-role', username: 'MariaAmiga', value: subLeaderRole.id });
+  const mariaCustomAuth = await maria.waitFor((m) => m.type === 'admin-auth' && m.role === subLeaderRole.id);
+  assert.equal(mariaCustomAuth.roleName, 'Sub-Líder');
+  assert.equal(mariaCustomAuth.permissions.deleteMessages, true);
+  assert.equal(mariaCustomAuth.permissions.manageChannels, false);
+
+  // Maria com "Sub-Líder" (manageChannels: false) NÃO pode criar sala
+  maria.send({ type: 'create-channel', name: 'Nao Pode' });
+  const mariaCreateDenied = await maria.waitFor((m) => m.type === 'error' && m.code === 'FORBIDDEN');
+  assert.equal(mariaCreateDenied.code, 'FORBIDDEN');
+
+  // João manda mensagem no chat e Maria (deleteMessages: true) exclui a mensagem em tempo real
+  joao.send({ type: 'chat', text: 'Mensagem para apagar' });
+  const sentChat = await maria.waitFor((m) => m.type === 'chat' && m.message?.text === 'Mensagem para apagar');
+  maria.send({
+    type: 'admin-action',
+    action: 'delete-message',
+    channelId: afkRoom.id,
+    messageId: sentChat.message.id
+  });
+  const deletedEvt = await joao.waitFor(
+    (m) => m.type === 'chat-deleted' && m.messageId === sentChat.message.id
+  );
+  assert.equal(deletedEvt.messageId, sentChat.message.id);
+
+  // João exclui o cargo "Sub-Líder" -> Maria volta automaticamente para 'user'
+  joao.send({ type: 'admin-action', action: 'delete-role', roleId: subLeaderRole.id });
+  const mariaDemotedAfterDel = await maria.waitFor((m) => m.type === 'admin-auth' && m.role === 'user');
+  assert.equal(mariaDemotedAfterDel.role, 'user');
 
   // 5. João promove Maria a Admin (líder) no servidor dele — mas Maria AINDA não pode excluir o servidor (só dono ou Dono do App!)
   joao.send({ type: 'admin-action', action: 'set-role', username: 'MariaAmiga', value: 'admin' });

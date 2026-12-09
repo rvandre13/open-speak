@@ -19,7 +19,7 @@
       <div class="topbar-status">
         <button id="btn-reset-audio" class="btn-ghost btn-sm" title="Reconectar áudio e microfone sem sair da sala">↻ Áudio</button>
         <button id="btn-top-update" class="btn-ghost btn-sm hidden" title="Verificar e instalar atualizações do Open Speak">⬇ Atualizar</button>
-        <button id="btn-admin" class="btn-ghost btn-sm" title="Painel de Administração do Aplicativo (Dono do App)">Admin</button>
+        <button id="btn-admin" class="btn-ghost btn-sm hidden" title="Painel de Administração do Aplicativo (Dono do App)">ADMIN APP</button>
         <button id="btn-account" class="account-pill hidden" title="Minha conta e sair (Logout)">
           <span id="account-avatar" class="avatar-circle sm">?</span>
           <span id="account-label">Conta</span>
@@ -68,8 +68,8 @@
         <div class="sidebar-header">
           <span class="section-label">Canais</span>
           <div class="row-gap">
-            <button id="btn-new-category" class="btn-sm btn-ghost hidden" title="Criar categoria de organização (somente Admin)">+ Categoria</button>
-            <button id="btn-new-channel" class="btn-sm btn-secondary" title="Criar sala">+ Nova Sala</button>
+            <button id="btn-new-category" class="btn-sm btn-ghost hidden" title="Criar categoria de organização">+ Categoria</button>
+            <button id="btn-new-channel" class="btn-sm btn-secondary hidden" title="Criar sala">+ Nova Sala</button>
           </div>
         </div>
 
@@ -205,7 +205,7 @@
         <span id="telemetry-cpu" class="telemetry-item" title="Uso de CPU do sistema">CPU: --%</span>
         <span id="telemetry-ram" class="telemetry-item" title="Uso de Memória RAM">RAM: --</span>
       </div>
-      <span class="telemetry-brand">Open Speak v2.1.0</span>
+      <span class="telemetry-brand">Open Speak v2.2.0</span>
     </footer>
   </div>
 
@@ -772,7 +772,7 @@
           </div>
           <div class="row-between">
             <span class="muted-text">Versão</span>
-            <span class="mono-badge">v2.1.0</span>
+            <span class="mono-badge">v2.2.0</span>
           </div>
         </div>
 
@@ -809,7 +809,8 @@
       </div>
       <div class="form-stack">
         <div id="admin-tabs-bar" class="segmented-control">
-          <button type="button" id="btn-admin-tab-accounts" class="seg-btn active" data-admin-tab="accounts">Membros &amp; Líderes</button>
+          <button type="button" id="btn-admin-tab-accounts" class="seg-btn active" data-admin-tab="accounts">Membros &amp; Cargos</button>
+          <button type="button" id="btn-admin-tab-roles" class="seg-btn" data-admin-tab="roles">Permissões</button>
           <button type="button" class="seg-btn" data-admin-tab="bans">Banimentos (IP)</button>
           <button type="button" id="btn-admin-tab-servers" class="seg-btn hidden" data-admin-tab="servers-db">Servidores (BD)</button>
         </div>
@@ -844,6 +845,28 @@
           <div id="accounts-list" class="bans-list"></div>
         </div>
 
+        <div id="admin-tab-roles" class="form-stack hidden">
+          <form id="form-create-role" class="panel-box form-stack">
+            <strong style="font-size: 12.5px;">Criar novo cargo neste grupo</strong>
+            <div class="role-create-row">
+              <input id="input-new-role-name" type="text" minlength="2" maxlength="24" placeholder="Ex: Sub-Líder, Organizador, DJ..." required />
+              <div id="new-role-colors" class="role-color-swatches" role="radiogroup" aria-label="Cor do cargo">
+                <button type="button" class="color-swatch active" data-role-color="#a855f7" style="background:#a855f7" title="Roxo"></button>
+                <button type="button" class="color-swatch" data-role-color="#38bdf8" style="background:#38bdf8" title="Azul"></button>
+                <button type="button" class="color-swatch" data-role-color="#22c55e" style="background:#22c55e" title="Verde"></button>
+                <button type="button" class="color-swatch" data-role-color="#f59e0b" style="background:#f59e0b" title="Dourado"></button>
+                <button type="button" class="color-swatch" data-role-color="#f97316" style="background:#f97316" title="Laranja"></button>
+                <button type="button" class="color-swatch" data-role-color="#ec4899" style="background:#ec4899" title="Rosa"></button>
+                <button type="button" class="color-swatch" data-role-color="#ef4444" style="background:#ef4444" title="Vermelho"></button>
+              </div>
+              <button type="submit" class="btn-primary btn-sm">+ Criar Cargo</button>
+            </div>
+            <p class="hint-text">Depois de criar o cargo, habilite as permissões desejadas abaixo e atribua o cargo aos membros na aba <strong>Membros &amp; Cargos</strong>.</p>
+          </form>
+
+          <div id="roles-list" class="roles-list"></div>
+        </div>
+
         <div id="admin-tab-bans" class="form-stack hidden">
           <p class="hint-text">
             Dica: <strong>arraste usuários</strong> entre canais para movê-los ou clique com o <strong>botão direito</strong> em qualquer usuário/sala para abrir as opções.
@@ -872,6 +895,6 @@
   <!-- Toast de Notificação -->
   <div id="toast" class="toast hidden" role="status"></div>
 
-  <script type="module" src="/js/app.js?v=18"></script>
+  <script type="module" src="/js/app.js?v=19"></script>
 </body>
 </html>

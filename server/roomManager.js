@@ -186,6 +186,8 @@ export class RoomManager {
       ip = 'unknown',
       serverId = 'main',
       role = 'user',
+      roleName = '',
+      roleColor = '',
       permissions = null,
       username = null,
       channelId = null,
@@ -208,7 +210,7 @@ export class RoomManager {
       }
     }
 
-    const validRole = role === 'admin' || role === 'mod' ? role : 'user';
+    const validRole = typeof role === 'string' && role.trim() ? role.trim() : 'user';
     const user = {
       id,
       username: username || nickname,
@@ -216,6 +218,8 @@ export class RoomManager {
       ip,
       serverId: sid,
       role: validRole,
+      roleName: roleName || (validRole === 'admin' ? 'Admin' : validRole === 'mod' ? 'Moderador' : 'Usuário'),
+      roleColor: roleColor || (validRole === 'admin' ? '#f59e0b' : validRole === 'mod' ? '#38bdf8' : ''),
       permissions: permissions || null,
       channelId: targetChannelId,
       muted: false,
@@ -242,7 +246,11 @@ export class RoomManager {
     };
   }
 
-  switchServer(userId, targetServerId, { role = 'user', permissions = null, channelId = null, password = '' } = {}) {
+  switchServer(
+    userId,
+    targetServerId,
+    { role = 'user', roleName = '', roleColor = '', permissions = null, channelId = null, password = '' } = {}
+  ) {
     const user = this.users.get(userId);
     if (!user) {
       return { ok: false, code: 'USER_NOT_FOUND', error: 'Usuário não conectado.' };
@@ -276,8 +284,11 @@ export class RoomManager {
       }
     }
 
+    const validRole = typeof role === 'string' && role.trim() ? role.trim() : 'user';
     user.serverId = sid;
-    user.role = role === 'admin' || role === 'mod' ? role : 'user';
+    user.role = validRole;
+    user.roleName = roleName || (validRole === 'admin' ? 'Admin' : validRole === 'mod' ? 'Moderador' : 'Usuário');
+    user.roleColor = roleColor || (validRole === 'admin' ? '#f59e0b' : validRole === 'mod' ? '#38bdf8' : '');
     user.permissions = permissions || null;
     user.serverMuted = false;
     user.speaking = false;
@@ -662,10 +673,13 @@ export class RoomManager {
     return this.serializeUser(user);
   }
 
-  setUserRole(userId, role, permissions = null) {
+  setUserRole(userId, role, permissions = null, roleName = '', roleColor = '') {
     const user = this.users.get(userId);
     if (!user) return null;
-    user.role = role === 'admin' || role === 'mod' ? role : 'user';
+    const validRole = typeof role === 'string' && role.trim() ? role.trim() : 'user';
+    user.role = validRole;
+    user.roleName = roleName || (validRole === 'admin' ? 'Admin' : validRole === 'mod' ? 'Moderador' : 'Usuário');
+    user.roleColor = roleColor || (validRole === 'admin' ? '#f59e0b' : validRole === 'mod' ? '#38bdf8' : '');
     if (permissions !== null) {
       user.permissions = permissions;
     }
@@ -863,6 +877,19 @@ export class RoomManager {
     return { ok: true, channelId: channel.id, message };
   }
 
+  deleteMessage(channelId, messageId) {
+    const channel = this.channels.get(channelId);
+    if (!channel) {
+      return { ok: false, code: 'CHANNEL_NOT_FOUND', error: 'Canal não encontrado.' };
+    }
+    const idx = channel.messages.findIndex((m) => m.id === messageId);
+    if (idx === -1) {
+      return { ok: false, code: 'MESSAGE_NOT_FOUND', error: 'Mensagem não encontrada.' };
+    }
+    channel.messages.splice(idx, 1);
+    return { ok: true, channelId: channel.id, messageId };
+  }
+
   areUsersInSameChannel(userAId, userBId) {
     const a = this.users.get(userAId);
     const b = this.users.get(userBId);
@@ -891,6 +918,8 @@ export class RoomManager {
       nickname: user.nickname,
       serverId: user.serverId || 'main',
       role: user.role,
+      roleName: user.roleName || (user.role === 'admin' ? 'Admin' : user.role === 'mod' ? 'Moderador' : 'Usuário'),
+      roleColor: user.roleColor || (user.role === 'admin' ? '#f59e0b' : user.role === 'mod' ? '#38bdf8' : ''),
       permissions: user.permissions || null,
       channelId: user.channelId,
       muted: user.muted,
