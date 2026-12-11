@@ -1,8 +1,8 @@
-import { AudioEngine } from './audio.js?v=22';
-import { RtcManager } from './rtc.js?v=22';
+import { AudioEngine } from './audio.js?v=23';
+import { RtcManager } from './rtc.js?v=23';
 
 const PREFS_KEY = 'openspeak_prefs_v1';
-const AUDIO_MIGRATION_VERSION = 3;
+const AUDIO_MIGRATION_VERSION = 4;
 const DEFAULT_CLOUD_SERVER = 'https://open-speak.onrender.com';
 const IS_TAURI = Boolean(
   window.__TAURI__?.core ||
@@ -20,12 +20,12 @@ const DEFAULT_PREFS = {
   lastServerByOrigin: {},
   mode: 'vad',
   vadThreshold: 14,
-  pttCode: 'KeyV',
-  pttLabel: 'V',
-  muteShortcutCode: 'Ctrl+Shift+KeyM',
-  muteShortcutLabel: 'Ctrl+Shift+M',
-  deafenShortcutCode: 'Ctrl+Shift+KeyD',
-  deafenShortcutLabel: 'Ctrl+Shift+D',
+  pttCode: '',
+  pttLabel: '',
+  muteShortcutCode: '',
+  muteShortcutLabel: '',
+  deafenShortcutCode: '',
+  deafenShortcutLabel: '',
   inputDeviceId: 'default',
   outputDeviceId: 'default',
   noiseProfile: 'ai-gamer',
@@ -71,6 +71,20 @@ function loadPrefs() {
       }
       if (!parsed.ttsVoiceURI) {
         merged.ttsVoiceURI = 'neural:pt-BR-FranciscaNeural';
+      }
+      if ((parsed.audioMigrationVersion || 0) < 4) {
+        if (merged.pttCode === 'KeyV') {
+          merged.pttCode = '';
+          merged.pttLabel = '';
+        }
+        if (merged.muteShortcutCode === 'Ctrl+Shift+KeyM') {
+          merged.muteShortcutCode = '';
+          merged.muteShortcutLabel = '';
+        }
+        if (merged.deafenShortcutCode === 'Ctrl+Shift+KeyD') {
+          merged.deafenShortcutCode = '';
+          merged.deafenShortcutLabel = '';
+        }
       }
       merged.audioMigrationVersion = AUDIO_MIGRATION_VERSION;
       try {
@@ -426,6 +440,7 @@ const el = {
   settingsMicFill: document.getElementById('settings-mic-fill'),
   settingsVadMarker: document.getElementById('settings-vad-marker'),
   btnBindPtt: document.getElementById('btn-bind-ptt'),
+  btnClearPtt: document.getElementById('btn-clear-ptt'),
   btnBindMute: document.getElementById('btn-bind-mute'),
   btnClearMute: document.getElementById('btn-clear-mute'),
   btnBindDeafen: document.getElementById('btn-bind-deafen'),
@@ -814,7 +829,7 @@ function applyPrefsToAudioAndUi() {
   el.sliderVad.value = String(prefs.vadThreshold);
   el.vadValueLabel.textContent = `${prefs.vadThreshold}%`;
   el.settingsVadMarker.style.left = `${prefs.vadThreshold}%`;
-  el.btnBindPtt.textContent = prefs.pttLabel;
+  el.btnBindPtt.textContent = prefs.pttLabel || 'Sem atalho';
   if (el.btnBindMute) el.btnBindMute.textContent = prefs.muteShortcutLabel || 'Sem atalho';
   if (el.btnBindDeafen) el.btnBindDeafen.textContent = prefs.deafenShortcutLabel || 'Sem atalho';
   el.btnMute.title = prefs.muteShortcutLabel
@@ -916,7 +931,7 @@ function updateVoiceModeLabel() {
   } else if (!audio.micAvailable) {
     el.voiceModeLabel.textContent = 'Modo ouvinte';
   } else if (prefs.mode === 'ptt') {
-    el.voiceModeLabel.textContent = `PTT [${prefs.pttLabel}]`;
+    el.voiceModeLabel.textContent = prefs.pttLabel ? `PTT [${prefs.pttLabel}]` : 'PTT (sem tecla)';
   } else {
     const aiTag = prefs.noiseProfile === 'ai-gamer' ? ' • IA' : '';
     el.voiceModeLabel.textContent = `VAD (${prefs.vadThreshold}%)${aiTag}`;
@@ -4977,7 +4992,7 @@ el.sliderVad.addEventListener('input', () => {
 
 function cancelShortcutBinding() {
   state.bindingTarget = null;
-  el.btnBindPtt.textContent = prefs.pttLabel;
+  el.btnBindPtt.textContent = prefs.pttLabel || 'Sem atalho';
   if (el.btnBindMute) el.btnBindMute.textContent = prefs.muteShortcutLabel || 'Sem atalho';
   if (el.btnBindDeafen) el.btnBindDeafen.textContent = prefs.deafenShortcutLabel || 'Sem atalho';
 }
@@ -4992,6 +5007,15 @@ function startShortcutBinding(target) {
 el.btnBindPtt.addEventListener('click', () => startShortcutBinding('ptt'));
 el.btnBindMute?.addEventListener('click', () => startShortcutBinding('mute'));
 el.btnBindDeafen?.addEventListener('click', () => startShortcutBinding('deafen'));
+
+el.btnClearPtt?.addEventListener('click', () => {
+  cancelShortcutBinding();
+  prefs.pttCode = '';
+  prefs.pttLabel = '';
+  savePrefs(prefs);
+  applyPrefsToAudioAndUi();
+  showToast('Atalho de Push-to-Talk removido.');
+});
 
 el.btnClearMute?.addEventListener('click', () => {
   cancelShortcutBinding();
@@ -5179,7 +5203,7 @@ window.addEventListener('keydown', (e) => {
 
   if (isTypingElement(e.target)) return;
 
-  if (prefs.mode === 'ptt' && e.code === prefs.pttCode) {
+  if (prefs.mode === 'ptt' && prefs.pttCode && e.code === prefs.pttCode) {
     if (!IS_TAURI || !state.globalShortcutsActive.ptt) {
       if (!e.repeat) audio.setPttPressed(true);
     }
@@ -5203,7 +5227,7 @@ window.addEventListener('keydown', (e) => {
 });
 
 window.addEventListener('keyup', (e) => {
-  if (prefs.mode === 'ptt' && e.code === prefs.pttCode) {
+  if (prefs.mode === 'ptt' && prefs.pttCode && e.code === prefs.pttCode) {
     if (!IS_TAURI || !state.globalShortcutsActive.ptt) {
       audio.setPttPressed(false);
     }

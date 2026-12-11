@@ -110,7 +110,7 @@
           </div>
 
           <div class="voice-dock-actions">
-            <button id="btn-mute" class="icon-btn" title="Mutar / Desmutar microfone (Ctrl+Shift+M)" aria-pressed="false">
+            <button id="btn-mute" class="icon-btn" title="Mutar / Desmutar microfone" aria-pressed="false">
               <svg id="icon-mic-on" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
                 <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
@@ -127,7 +127,7 @@
               <span>Mic</span>
             </button>
 
-            <button id="btn-deafen" class="icon-btn" title="Silenciar / Ativar áudio (Ctrl+Shift+D)" aria-pressed="false">
+            <button id="btn-deafen" class="icon-btn" title="Silenciar / Ativar áudio" aria-pressed="false">
               <svg id="icon-headset-on" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M3 14h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a9 9 0 0 1 18 0v7a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3" />
               </svg>
@@ -214,7 +214,7 @@
         <span id="telemetry-cpu" class="telemetry-item" title="Uso de CPU do sistema">CPU: --%</span>
         <span id="telemetry-ram" class="telemetry-item" title="Uso de Memória RAM">RAM: --</span>
       </div>
-      <span class="telemetry-brand">Open Speak v2.5.0</span>
+      <span class="telemetry-brand">Open Speak v2.5.1</span>
     </footer>
   </div>
 
@@ -623,7 +623,10 @@
         <div id="ptt-controls" class="panel-box hidden">
           <div class="row-between">
             <span>Tecla de Push-to-Talk</span>
-            <button type="button" id="btn-bind-ptt" class="btn-secondary mono-badge">V</button>
+            <div class="row-gap">
+              <button type="button" id="btn-bind-ptt" class="btn-secondary mono-badge">Sem atalho</button>
+              <button type="button" id="btn-clear-ptt" class="btn-ghost btn-sm" title="Remover atalho">×</button>
+            </div>
           </div>
           <p id="ptt-hint-text" class="hint-text">Segure esta tecla enquanto a aba do Open Speak estiver em foco para falar.</p>
         </div>
@@ -634,14 +637,14 @@
           <div class="row-between">
             <span>Ligar / Desligar Microfone</span>
             <div class="row-gap">
-              <button type="button" id="btn-bind-mute" class="btn-secondary mono-badge">Ctrl+Shift+M</button>
+              <button type="button" id="btn-bind-mute" class="btn-secondary mono-badge">Sem atalho</button>
               <button type="button" id="btn-clear-mute" class="btn-ghost btn-sm" title="Remover atalho">×</button>
             </div>
           </div>
           <div class="row-between">
             <span>Ligar / Desligar Áudio</span>
             <div class="row-gap">
-              <button type="button" id="btn-bind-deafen" class="btn-secondary mono-badge">Ctrl+Shift+D</button>
+              <button type="button" id="btn-bind-deafen" class="btn-secondary mono-badge">Sem atalho</button>
               <button type="button" id="btn-clear-deafen" class="btn-ghost btn-sm" title="Remover atalho">×</button>
             </div>
           </div>
@@ -827,7 +830,7 @@
           </div>
           <div class="row-between">
             <span class="muted-text">Versão</span>
-            <span class="mono-badge">v2.5.0</span>
+            <span class="mono-badge">v2.5.1</span>
           </div>
         </div>
 
@@ -978,6 +981,6 @@
   <!-- Toast de Notificação -->
   <div id="toast" class="toast hidden" role="status"></div>
 
-  <script type="module" src="/js/app.js?v=22"></script>
+  <script type="module" src="/js/app.js?v=23"></script>
 </body>
 </html>
