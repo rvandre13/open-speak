@@ -1,8 +1,9 @@
-import { AudioEngine } from './audio.js?v=21';
-import { RtcManager } from './rtc.js?v=21';
+import { AudioEngine } from './audio.js?v=22';
+import { RtcManager } from './rtc.js?v=22';
 
 const PREFS_KEY = 'openspeak_prefs_v1';
 const AUDIO_MIGRATION_VERSION = 3;
+const DEFAULT_CLOUD_SERVER = 'https://open-speak.onrender.com';
 const IS_TAURI = Boolean(
   window.__TAURI__?.core ||
     window.location.hostname === 'tauri.localhost' ||
@@ -76,6 +77,18 @@ function loadPrefs() {
         localStorage.setItem(PREFS_KEY, JSON.stringify(merged));
       } catch {}
     }
+    // Corrige perfis antigos do App Desktop que ficaram presos em localhost:3000 sem sessão ativa
+    if (
+      IS_TAURI &&
+      (!merged.serverUrl ||
+        (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?\/?$/i.test(merged.serverUrl) &&
+          !merged.sessionsByServer?.[merged.serverUrl]?.token))
+    ) {
+      merged.serverUrl = DEFAULT_CLOUD_SERVER;
+      try {
+        localStorage.setItem(PREFS_KEY, JSON.stringify(merged));
+      } catch {}
+    }
     return merged;
   } catch {
     return { ...DEFAULT_PREFS, bookmarks: [], sessionsByServer: {}, credentialsByServer: {} };
@@ -133,7 +146,7 @@ function normalizeServerOrigin(rawInput) {
     if (!IS_TAURI && /^https?:$/i.test(window.location.protocol)) {
       return window.location.origin;
     }
-    return 'http://localhost:3000';
+    return DEFAULT_CLOUD_SERVER;
   }
   value = value.replace(/\/+$/, '');
   if (!/^https?:\/\//i.test(value) && !/^wss?:\/\//i.test(value)) {
@@ -333,6 +346,9 @@ const el = {
   inputInviteCode: document.getElementById('input-invite-code'),
   authError: document.getElementById('auth-error'),
   btnAuthSubmit: document.getElementById('btn-auth-submit'),
+  serverUrlToggleRow: document.getElementById('server-url-toggle-row'),
+  btnToggleServerUrl: document.getElementById('btn-toggle-server-url'),
+  serverUrlGroup: document.getElementById('server-url-group'),
   inputServerUrl: document.getElementById('input-server-url'),
   btnSaveBookmark: document.getElementById('btn-save-bookmark'),
   bookmarksSection: document.getElementById('bookmarks-section'),
@@ -786,7 +802,11 @@ function applyPrefsToAudioAndUi() {
     prefs.serverUrl ||
     (!IS_TAURI && /^https?:$/i.test(window.location.protocol)
       ? window.location.origin
-      : 'http://localhost:3000');
+      : DEFAULT_CLOUD_SERVER);
+  if (IS_TAURI && el.serverUrlToggleRow && el.serverUrlGroup) {
+    el.serverUrlToggleRow.classList.remove('hidden');
+    el.serverUrlGroup.classList.add('hidden');
+  }
   el.sliderMasterVol.value = String(prefs.masterVolume);
   el.masterVolLabel.textContent = `${prefs.masterVolume}%`;
   renderBookmarks();
@@ -1125,16 +1145,20 @@ function getServerGradient(serverId) {
 
 function syncActiveServerInviteUi() {
   const srv = state.activeServer;
-  const isGroupAdmin = state.connected && state.role === 'admin';
-  const isGroupStaff = state.connected && Boolean(state.role && state.role !== 'user' && state.role !== 'admin');
-  const canDeleteGroup = state.connected && Boolean(srv && !srv.isMain && (srv.isOwner || state.isGlobalAdmin));
+  const hasServer = Boolean(state.connected && state.activeServerId && srv);
+  const isGroupAdmin = hasServer && state.role === 'admin';
+  const isGroupStaff = hasServer && Boolean(state.role && state.role !== 'user' && state.role !== 'admin');
+  const canDeleteGroup = hasServer && Boolean(!srv.isMain && (srv.isOwner || state.isGlobalAdmin));
 
   if (el.groupBarIcon) {
-    el.groupBarIcon.textContent = srv ? srv.icon || getServerInitials(srv.name) : 'OS';
-    el.groupBarIcon.style.background = getServerGradient(srv?.id || 'main');
+    el.groupBarIcon.textContent = srv ? srv.icon || getServerInitials(srv.name) : state.connected ? '+' : 'OS';
+    el.groupBarIcon.style.background = srv ? getServerGradient(srv.id) : 'rgba(34, 197, 94, 0.18)';
+  }
+  if (el.onlineCount) {
+    el.onlineCount.classList.toggle('hidden', !hasServer);
   }
   if (el.btnCopyServerInvite) {
-    el.btnCopyServerInvite.classList.toggle('hidden', !(state.connected && srv?.inviteCode));
+    el.btnCopyServerInvite.classList.toggle('hidden', !(hasServer && srv?.inviteCode));
   }
   if (el.groupModPill) {
     el.groupModPill.classList.toggle('hidden', !isGroupStaff);
@@ -1508,7 +1532,7 @@ function connectWebSocket() {
         state.permissions = msg.permissions || {};
         state.serverRoles = Array.isArray(msg.serverRoles) ? msg.serverRoles : [];
         state.isGlobalAdmin = Boolean(msg.isGlobalAdmin);
-        state.activeServerId = msg.activeServerId || 'main';
+        state.activeServerId = msg.activeServerId || null;
         state.activeServer = msg.activeServer || null;
         state.servers = Array.isArray(msg.servers) ? msg.servers : [];
         state.createdAt = msg.createdAt || null;
@@ -1517,7 +1541,7 @@ function connectWebSocket() {
         state.voiceServerId = msg.voiceServerId || null;
         state.voiceServerName = msg.voiceServerName || '';
         state.voiceChannelName = msg.channelName || '';
-        state.serverState = msg.state;
+        state.serverState = msg.state || { serverId: null, channels: [], totalUsers: 0 };
         audio.setServerMuted(false);
         audio.setChannelAfk(Boolean(msg.channelAfk));
         audio.setChannelMuted(Boolean(msg.channelMuted || msg.channelAfk));
@@ -1529,12 +1553,16 @@ function connectWebSocket() {
             username: state.username,
             role: state.role
           };
-          prefs.lastServerByOrigin[state.serverOrigin] = state.activeServerId;
+          if (state.activeServerId) {
+            prefs.lastServerByOrigin[state.serverOrigin] = state.activeServerId;
+          } else {
+            delete prefs.lastServerByOrigin[state.serverOrigin];
+          }
           prefs.nickname = state.username;
           savePrefs(prefs);
         }
 
-        el.serverName.textContent = msg.serverName;
+        el.serverName.textContent = msg.serverName || 'Nenhum grupo ainda';
         el.selfNickname.textContent = state.username;
         setConnectionUi('online', 'Conectado');
         syncAdminButton();
@@ -1548,9 +1576,11 @@ function connectWebSocket() {
         renderChatHistory(msg.messages || []);
         if (msg.currentChannelId) syncUrlChannel(msg.currentChannelId);
         appendSystemMessage(
-          msg.currentChannelId
-            ? `Conectado a ${msg.serverName}.`
-            : `Conectado a ${msg.serverName}. Clique em uma sala à esquerda para entrar na voz.`
+          !state.activeServerId
+            ? 'Conectado! Clique no botão "+" na barra lateral esquerda para entrar em um servidor com convite ou criar o seu.'
+            : msg.currentChannelId
+              ? `Conectado a ${msg.serverName}.`
+              : `Conectado a ${msg.serverName}. Clique em uma sala à esquerda para entrar na voz.`
         );
         if (msg.notice) showToast(msg.notice);
         if (msg.expiredInvite) {
@@ -1581,7 +1611,7 @@ function connectWebSocket() {
         closeContextMenu();
         closeModal('modal-password');
         closeModal('modal-bans');
-        state.activeServerId = msg.activeServerId || 'main';
+        state.activeServerId = msg.activeServerId || null;
         state.activeServer = msg.activeServer || null;
         if (Array.isArray(msg.servers)) state.servers = msg.servers;
         state.role = msg.role || 'user';
@@ -1589,7 +1619,7 @@ function connectWebSocket() {
         state.roleColor = msg.roleColor || '';
         state.permissions = msg.permissions || {};
         state.serverRoles = Array.isArray(msg.serverRoles) ? msg.serverRoles : [];
-        state.serverState = msg.state;
+        state.serverState = msg.state || { serverId: null, channels: [], totalUsers: 0 };
 
         if (msg.voiceChanged) {
           rtc.closeAll();
@@ -1610,11 +1640,15 @@ function connectWebSocket() {
         }
 
         if (state.serverOrigin) {
-          prefs.lastServerByOrigin[state.serverOrigin] = state.activeServerId;
+          if (state.activeServerId) {
+            prefs.lastServerByOrigin[state.serverOrigin] = state.activeServerId;
+          } else {
+            delete prefs.lastServerByOrigin[state.serverOrigin];
+          }
           savePrefs(prefs);
         }
 
-        el.serverName.textContent = msg.serverName || state.activeServer?.name || 'Open Speak';
+        el.serverName.textContent = msg.serverName || state.activeServer?.name || 'Nenhum grupo ainda';
         setConnectionUi('online', 'Conectado');
         syncAdminButton();
         syncActiveServerInviteUi();
@@ -2480,6 +2514,35 @@ function createRoomNode(ch) {
 function renderChannelTree() {
   el.onlineCount.textContent = `${state.serverState.totalUsers || 0} online`;
   const fragment = document.createDocumentFragment();
+
+  if (state.connected && !state.activeServerId) {
+    const emptyCard = document.createElement('div');
+    emptyCard.className = 'no-server-card';
+    const title = document.createElement('strong');
+    title.textContent = 'Nenhum grupo conectado';
+    const desc = document.createElement('p');
+    desc.textContent = 'Clique no botão "+" na barra lateral esquerda para entrar em um servidor por convite ou criar o seu grupo.';
+    const actions = document.createElement('div');
+    actions.className = 'no-server-actions';
+
+    const btnJoin = document.createElement('button');
+    btnJoin.type = 'button';
+    btnJoin.className = 'btn-primary btn-sm';
+    btnJoin.textContent = '🔗 Entrar com Convite';
+    btnJoin.addEventListener('click', () => openServersModal('join'));
+
+    const btnCreate = document.createElement('button');
+    btnCreate.type = 'button';
+    btnCreate.className = 'btn-secondary btn-sm';
+    btnCreate.textContent = '+ Criar meu Grupo';
+    btnCreate.addEventListener('click', () => openServersModal('create'));
+
+    actions.append(btnJoin, btnCreate);
+    emptyCard.append(title, desc, actions);
+    fragment.appendChild(emptyCard);
+    el.channelTree.replaceChildren(fragment);
+    return;
+  }
 
   const all = state.serverState.channels || [];
   const categories = all.filter((c) => c.isCategory);
@@ -3679,10 +3742,17 @@ el.channelTree.addEventListener('scroll', closeContextMenu);
 
 function renderActiveChannelHeader() {
   if (!state.currentChannelId) {
-    el.activeChannelName.textContent = 'Nenhuma sala conectada';
-    el.activeChannelDesc.textContent = 'Clique em uma sala à esquerda para entrar na chamada de voz.';
-    el.activeChannelPeers.textContent = 'Fora de sala';
-    el.chatInput.placeholder = 'Entre em uma sala à esquerda para enviar mensagens...';
+    if (state.connected && !state.activeServerId) {
+      el.activeChannelName.textContent = 'Bem-vindo ao Open Speak!';
+      el.activeChannelDesc.textContent = 'Clique no botão "+" na barra lateral esquerda para entrar em um servidor com convite ou criar o seu grupo.';
+      el.activeChannelPeers.textContent = 'Sem grupo';
+      el.chatInput.placeholder = 'Entre em um grupo e selecione uma sala para conversar...';
+    } else {
+      el.activeChannelName.textContent = 'Nenhuma sala conectada';
+      el.activeChannelDesc.textContent = 'Clique em uma sala à esquerda para entrar na chamada de voz.';
+      el.activeChannelPeers.textContent = 'Fora de sala';
+      el.chatInput.placeholder = 'Entre em uma sala à esquerda para enviar mensagens...';
+    }
     el.btnCopyLink?.classList.add('hidden');
     return;
   }
@@ -4518,6 +4588,33 @@ el.btnNewCategory?.addEventListener('click', () => openCategoryModal(null));
 el.btnNewChannel.addEventListener('click', () => openNewChannelModal(''));
 
 // Eventos Multi-Servidor (Criar / Entrar / Convite / Renomear)
+function openServersModal(initialTab = 'join') {
+  if (!state.connected) {
+    showToast('Conecte-se primeiro para criar ou entrar em servidores.', true);
+    return;
+  }
+  const tab = initialTab === 'create' ? 'create' : 'join';
+  document.querySelectorAll('[data-server-tab]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.serverTab === tab);
+  });
+  el.formCreateServer?.classList.toggle('hidden', tab !== 'create');
+  el.formJoinServer?.classList.toggle('hidden', tab !== 'join');
+  el.inputNewServerName.value = '';
+  el.inputServerInviteCode.value = '';
+  openModal('modal-servers');
+  if (tab === 'join') {
+    el.inputServerInviteCode.focus();
+  } else {
+    el.inputNewServerName.focus();
+  }
+}
+
+el.btnToggleServerUrl?.addEventListener('click', () => {
+  if (!el.serverUrlGroup) return;
+  const nowHidden = el.serverUrlGroup.classList.toggle('hidden');
+  el.btnToggleServerUrl.textContent = nowHidden ? 'Avançado' : 'Ocultar';
+});
+
 document.querySelectorAll('[data-server-tab]').forEach((btn) => {
   btn.addEventListener('click', () => {
     const tab = btn.dataset.serverTab;
@@ -4530,14 +4627,7 @@ document.querySelectorAll('[data-server-tab]').forEach((btn) => {
 });
 
 el.btnAddServer?.addEventListener('click', () => {
-  if (!state.connected) {
-    showToast('Conecte-se primeiro para criar ou entrar em servidores.', true);
-    return;
-  }
-  el.inputNewServerName.value = '';
-  el.inputServerInviteCode.value = '';
-  openModal('modal-servers');
-  el.inputNewServerName.focus();
+  openServersModal(state.servers.length === 0 ? 'join' : 'create');
 });
 
 el.formCreateServer?.addEventListener('submit', (e) => {

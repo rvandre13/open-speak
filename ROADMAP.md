@@ -8,6 +8,10 @@
 
 ---
 
+## Concluído (`v2.5.0`)
+- [x] **Conexão automática na nuvem (`https://open-speak.onrender.com`) no App Desktop:** corrigido o padrão que preenchia `localhost:3000` ao criar conta em outros PCs (inclusive migrando automaticamente perfis antigos presos em `localhost:3000` sem sessão ativa).
+- [x] **Novas contas iniciam sem entrar automaticamente no `Open Speak Server`:** ao criar conta, o usuário já conecta no sistema e inicia com a barra de servidores vazia + tela inicial limpa orientando a clicar no botão **`+`** para entrar com link/código de convite ou criar o próprio grupo.
+
 ## Concluído (`v2.4.0`)
 - [x] **Navegar entre servidores sem desconectar da sala atual + entrar na voz apenas ao clicar na sala:** ao abrir o app ou clicar em outro grupo na barra lateral, você visualiza as salas e quem está online em cada uma sem sair da sua call ativa; só conecta na voz ao clicar em uma sala.
 - [x] **Indicador de chamada ativa + botão desconectar da voz (`✕`):** barra acima do dock de voz mostrando em qual grupo/sala você está conectado (com clique para voltar ao grupo e botão para sair apenas da call) + indicador verde no ícone do servidor na barra lateral.

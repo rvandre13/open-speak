@@ -184,8 +184,9 @@ test('Open Speak: cadastro, login, WASM, canais com senha, chat e sinalização 
   alice.send({ type: 'join-channel', channelId: 'lobby' });
   await alice.waitFor((m) => m.type === 'channel-joined' && m.channelId === 'lobby');
 
-  bob.send({ type: 'hello', token: bobLogin.token });
+  bob.send({ type: 'hello', token: bobLogin.token, inviteCode: 'principal' });
   const bobWelcome = await bob.waitFor((m) => m.type === 'welcome');
+  assert.equal(bobWelcome.activeServerId, 'main');
   assert.equal(bobWelcome.currentChannelId, null);
 
   bob.send({ type: 'join-channel', channelId: 'lobby' });
@@ -274,10 +275,10 @@ test('Open Speak: hierarquia estrita Admin > Moderador > Usuário e banimento po
   assert.equal(donoWelcome.role, 'admin');
   assert.equal(donoWelcome.currentChannelId, 'squad-1');
 
-  mod.send({ type: 'hello', token: modReg.token });
+  mod.send({ type: 'hello', token: modReg.token, inviteCode: 'principal' });
   const modWelcome = await mod.waitFor((m) => m.type === 'welcome');
 
-  comum.send({ type: 'hello', token: comumReg.token });
+  comum.send({ type: 'hello', token: comumReg.token, inviteCode: 'principal' });
   const comumWelcome = await comum.waitFor((m) => m.type === 'welcome');
 
   // 1. Usuário comum NÃO pode mover ninguém
@@ -401,10 +402,10 @@ test('Open Speak: categorias em árvore, permissões granulares de moderador e m
   admin.send({ type: 'hello', token: adminReg.token });
   await admin.waitFor((m) => m.type === 'welcome');
 
-  mod.send({ type: 'hello', token: modReg.token });
+  mod.send({ type: 'hello', token: modReg.token, inviteCode: 'principal' });
   await mod.waitFor((m) => m.type === 'welcome');
 
-  player.send({ type: 'hello', token: userReg.token });
+  player.send({ type: 'hello', token: userReg.token, inviteCode: 'principal' });
   const playerWelcome = await player.waitFor((m) => m.type === 'welcome');
 
   // 1. Admin cria categoria "Counter-Strike" (não comunicável) e sala permanente dentro dela
@@ -553,13 +554,15 @@ test('Open Speak v2.0: servidores individuais estilo Discord, convites, isolamen
 
   joao.send({ type: 'hello', token: joaoReg.token });
   const joaoWelcome = await joao.waitFor((m) => m.type === 'welcome');
-  assert.equal(joaoWelcome.activeServerId, 'main');
+  assert.equal(joaoWelcome.activeServerId, null);
+  assert.equal(joaoWelcome.servers.length, 0);
   assert.equal(joaoWelcome.role, 'user');
   assert.equal(joaoWelcome.isGlobalAdmin, false);
 
   maria.send({ type: 'hello', token: mariaReg.token });
   const mariaWelcome = await maria.waitFor((m) => m.type === 'welcome');
-  assert.equal(mariaWelcome.servers.length, 1); // Apenas 'main'
+  assert.equal(mariaWelcome.activeServerId, null);
+  assert.equal(mariaWelcome.servers.length, 0); // Novo usuário não entra automaticamente no Open Speak Server!
 
   // 1. João cria seu próprio servidor "Clã do CS2" e vira Admin APENAS nele
   joao.send({ type: 'create-server', name: 'Clã do CS2' });
@@ -723,14 +726,15 @@ test('Open Speak v2.0: servidores individuais estilo Discord, convites, isolamen
   const mariaDelDenied = await maria.waitFor((m) => m.type === 'error' && m.code === 'FORBIDDEN');
   assert.equal(mariaDelDenied.code, 'FORBIDDEN');
 
-  // Maria volta para 'main' (onde o servidor do João ainda está na barra lateral dela)
-  maria.send({ type: 'switch-server', serverId: 'main' });
+  // Maria entra também no 'main' por convite para testar remoção da barra lateral mesmo estando em outro grupo
+  maria.send({ type: 'join-server', inviteCode: 'principal' });
   const mariaOnMain = await maria.waitFor((m) => m.type === 'server-switched' && m.activeServerId === 'main');
   assert.ok(mariaOnMain.servers.some((s) => s.id === joaoSwitched.activeServerId));
 
-  // 6. João exclui o servidor dele -> SOME IMEDIATAMENTE da barra lateral da Maria mesmo ela estando em 'main'!
+  // 6. João exclui o servidor dele -> SOME IMEDIATAMENTE da barra lateral da Maria mesmo ela estando em 'main', e João fica sem servidor (activeServerId: null)!
   joao.send({ type: 'delete-server', serverId: joaoSwitched.activeServerId });
-  await joao.waitFor((m) => m.type === 'server-switched' && m.activeServerId === 'main');
+  const joaoAfterDel = await joao.waitFor((m) => m.type === 'server-switched' && m.activeServerId === null);
+  assert.equal(joaoAfterDel.servers.length, 0);
   const mariaUpdatedRail = await maria.waitFor(
     (m) => m.type === 'servers-list' && !m.servers.some((s) => s.id === joaoSwitched.activeServerId)
   );
@@ -935,14 +939,16 @@ test('Open Speak v2.4: navegar entre grupos sem sair da sala atual e entrar apen
     await u2.close();
   });
 
-  // 1. Ao abrir o app, NÃO conecta automaticamente em nenhuma sala
-  u1.send({ type: 'hello', token: u1Reg.token });
+  // 1. Ao abrir o app (com convite para 'main'), NÃO conecta automaticamente em nenhuma sala
+  u1.send({ type: 'hello', token: u1Reg.token, inviteCode: 'principal' });
   const u1Welcome = await u1.waitFor((m) => m.type === 'welcome');
+  assert.equal(u1Welcome.activeServerId, 'main');
   assert.equal(u1Welcome.currentChannelId, null);
   assert.equal(u1Welcome.voiceServerId, null);
 
-  u2.send({ type: 'hello', token: u2Reg.token });
+  u2.send({ type: 'hello', token: u2Reg.token, inviteCode: 'principal' });
   const u2Welcome = await u2.waitFor((m) => m.type === 'welcome');
+  assert.equal(u2Welcome.activeServerId, 'main');
   assert.equal(u2Welcome.currentChannelId, null);
 
   // 2. Ambos clicam em Lobby no servidor principal para conectar na voz

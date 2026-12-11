@@ -214,7 +214,7 @@
         <span id="telemetry-cpu" class="telemetry-item" title="Uso de CPU do sistema">CPU: --%</span>
         <span id="telemetry-ram" class="telemetry-item" title="Uso de Memória RAM">RAM: --</span>
       </div>
-      <span class="telemetry-brand">Open Speak v2.4.0</span>
+      <span class="telemetry-brand">Open Speak v2.5.0</span>
     </footer>
   </div>
 
@@ -268,6 +268,11 @@
           </label>
         </div>
 
+        <div id="server-url-toggle-row" class="row-between hidden">
+          <span class="hint-text">Conexão automática: <strong>Open Speak Cloud</strong></span>
+          <button type="button" id="btn-toggle-server-url" class="btn-ghost btn-sm">Avançado</button>
+        </div>
+
         <div id="server-url-group" class="field">
           <div class="row-between">
             <label for="input-server-url">Endereço do Servidor</label>
@@ -277,7 +282,7 @@
             id="input-server-url"
             type="text"
             maxlength="200"
-            placeholder="Ex: https://open-speak.onrender.com ou localhost:3000"
+            placeholder="https://open-speak.onrender.com"
           />
         </div>
 
@@ -822,7 +827,7 @@
           </div>
           <div class="row-between">
             <span class="muted-text">Versão</span>
-            <span class="mono-badge">v2.4.0</span>
+            <span class="mono-badge">v2.5.0</span>
           </div>
         </div>
 
@@ -973,6 +978,6 @@
   <!-- Toast de Notificação -->
   <div id="toast" class="toast hidden" role="status"></div>
 
-  <script type="module" src="/js/app.js?v=21"></script>
+  <script type="module" src="/js/app.js?v=22"></script>
 </body>
 </html>

@@ -427,15 +427,16 @@ export class UserStore {
       await this.ensureDefaultServerRoles(srvId);
     }
 
-    // Backfill: garante que todas as contas já existentes façam parte do servidor principal ('main')
+    // Garante que apenas contas Admin do aplicativo façam parte do servidor principal ('main') automaticamente
     for (const [key, acc] of this.accounts.entries()) {
+      if (acc.role !== 'admin') continue;
       const mainMembers = this.memberships.get(DEFAULT_SERVER_ID);
       if (!mainMembers || !mainMembers.has(key)) {
         const mem = {
           serverId: DEFAULT_SERVER_ID,
           usernameLower: key,
-          role: acc.role,
-          permissions: acc.role === 'mod' ? sanitizeModPermissions(acc.permissions) : null,
+          role: 'admin',
+          permissions: null,
           joinedAt: acc.createdAt || Date.now()
         };
         this._setMemberLocal(DEFAULT_SERVER_ID, key, mem);
@@ -1056,8 +1057,11 @@ export class UserStore {
     this.accounts.set(check.key, account);
     await this.persistAccount(check.key, account);
 
-    // Matricula automaticamente no servidor principal ('main')
-    await this.addMemberToServer(DEFAULT_SERVER_ID, account.username, account.role, null);
+    // Apenas o Admin do app entra automaticamente no servidor principal ('main').
+    // Usuários comuns entram sem servidor e escolhem manualmente pelo botão "+" (convite ou criar grupo).
+    if (account.role === 'admin') {
+      await this.addMemberToServer(DEFAULT_SERVER_ID, account.username, account.role, null);
+    }
 
     return {
       ok: true,

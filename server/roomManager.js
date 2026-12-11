@@ -261,12 +261,12 @@ export class RoomManager {
       password = ''
     } = {}
   ) {
-    const sid = serverId || 'main';
+    const sid = serverId ? String(serverId) : null;
     const nickname = sanitizeText(rawNickname, MAX_NICKNAME_LENGTH, `Jogador-${id.slice(0, 4)}`);
     let targetChannelId = null;
     let passwordRequiredChannel = null;
 
-    if (channelId && this.channels.has(channelId)) {
+    if (sid && channelId && this.channels.has(channelId)) {
       const requested = this.channels.get(channelId);
       if (requested.serverId === sid && !requested.isCategory && requested.users.size < this.maxUsersPerChannel) {
         if (!requested.passwordHash || verifyPassword(password, requested.passwordHash)) {
@@ -336,7 +336,7 @@ export class RoomManager {
       return { ok: false, code: 'USER_NOT_FOUND', error: 'Usuário não conectado.' };
     }
 
-    const sid = targetServerId || 'main';
+    const sid = targetServerId ? String(targetServerId) : null;
     const previousServerId = user.serverId;
     const previousVoiceServerId = user.voiceServerId;
     const previousChannelId = user.channelId;
@@ -347,7 +347,7 @@ export class RoomManager {
     // Só desconecta da call atual se explicitamente solicitado (ex: kick/ban/server excluído)
     // ou se o usuário clicou em um link direto para uma sala específica (?canal=...)
     let explicitChannelId = null;
-    if (channelId && this.channels.has(channelId)) {
+    if (sid && channelId && this.channels.has(channelId)) {
       const requested = this.channels.get(channelId);
       if (requested.serverId === sid && !requested.isCategory && requested.users.size < this.maxUsersPerChannel) {
         if (!requested.passwordHash || verifyPassword(password, requested.passwordHash)) {
@@ -465,7 +465,7 @@ export class RoomManager {
     this.users.delete(userId);
     return {
       user: this.serializeUser(user),
-      serverId: user.serverId || 'main',
+      serverId: user.serverId || null,
       voiceServerId: previousVoiceServerId || null,
       previousChannelId,
       removedChannelId
@@ -1137,7 +1137,7 @@ export class RoomManager {
       id: user.id,
       username: user.username || user.nickname,
       nickname: user.nickname,
-      serverId: user.serverId || 'main',
+      serverId: user.serverId || null,
       voiceServerId: user.voiceServerId || null,
       role: user.role,
       roleName: user.roleName || (user.role === 'admin' ? 'Admin' : user.role === 'mod' ? 'Moderador' : 'Usuário'),
@@ -1176,7 +1176,10 @@ export class RoomManager {
   }
 
   getPublicState(serverId = 'main') {
-    const sid = serverId || 'main';
+    if (!serverId) {
+      return { serverId: null, channels: [], totalUsers: 0 };
+    }
+    const sid = String(serverId);
     this.ensureServer(sid);
     const sortedChannels = Array.from(this.channels.values())
       .filter((ch) => (ch.serverId || 'main') === sid)
