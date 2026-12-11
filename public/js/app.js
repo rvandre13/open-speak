@@ -5430,6 +5430,18 @@ function initTauriBridge() {
       handleDeepLinkUrl(event.payload);
     }
   });
+  tauriEvent.listen('app-closing', () => {
+    state.intentionalDisconnect = true;
+    if (state.currentChannelId) {
+      sendWs({ type: 'leave-channel' });
+    }
+    rtc.closeAll();
+    if (state.ws) {
+      try {
+        state.ws.close(1000, 'App closed');
+      } catch {}
+    }
+  });
   syncTauriGlobalShortcuts();
 }
 

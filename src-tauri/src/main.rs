@@ -91,51 +91,39 @@ struct MemoryStatusEx {
 
 #[cfg(target_os = "windows")]
 #[repr(C)]
-struct ProcessEntry32W {
-    dw_size: u32,
-    cnt_usage: u32,
-    th32_process_id: u32,
-    th32_default_heap_id: usize,
-    th32_module_id: u32,
-    cnt_threads: u32,
-    th32_parent_process_id: u32,
-    pc_pri_class_base: i32,
-    dw_flags: u32,
-    sz_exe_file: [u16; 260],
+struct UnicodeString {
+    length: u16,
+    maximum_length: u16,
+    buffer: *const u16,
 }
 
 #[cfg(target_os = "windows")]
 #[repr(C)]
-struct ProcessMemoryCountersEx {
-    cb: u32,
-    page_fault_count: u32,
-    peak_working_set_size: usize,
-    working_set_size: usize,
-    quota_peak_paged_pool_usage: usize,
-    quota_paged_pool_usage: usize,
-    quota_peak_non_paged_pool_usage: usize,
-    quota_non_paged_pool_usage: usize,
-    pagefile_usage: usize,
-    peak_pagefile_usage: usize,
-    private_usage: usize,
+struct SystemProcessInformation {
+    next_entry_offset: u32,
+    number_of_threads: u32,
+    working_set_private_size: i64,
+    hard_fault_count: u32,
+    number_of_threads_high_watermark: u32,
+    cycle_time: u64,
+    create_time: i64,
+    user_time: i64,
+    kernel_time: i64,
+    image_name: UnicodeString,
+    base_priority: i32,
+    unique_process_id: usize,
+    inherited_from_unique_process_id: usize,
 }
 
 #[cfg(target_os = "windows")]
-#[repr(C)]
-struct ProcessMemoryCountersEx2 {
-    cb: u32,
-    page_fault_count: u32,
-    peak_working_set_size: usize,
-    working_set_size: usize,
-    quota_peak_paged_pool_usage: usize,
-    quota_paged_pool_usage: usize,
-    quota_peak_non_paged_pool_usage: usize,
-    quota_non_paged_pool_usage: usize,
-    pagefile_usage: usize,
-    peak_pagefile_usage: usize,
-    private_usage: usize,
-    private_working_set_size: usize,
-    shared_commit_usage: u64,
+#[link(name = "ntdll")]
+extern "system" {
+    fn NtQuerySystemInformation(
+        system_information_class: u32,
+        system_information: *mut c_void,
+        system_information_length: u32,
+        return_length: *mut u32,
+    ) -> i32;
 }
 
 #[cfg(target_os = "windows")]
@@ -147,19 +135,6 @@ extern "system" {
         lp_user_time: *mut FileTime,
     ) -> i32;
     fn GlobalMemoryStatusEx(lp_buffer: *mut MemoryStatusEx) -> i32;
-    fn CreateToolhelp32Snapshot(dw_flags: u32, th32_process_id: u32) -> *mut c_void;
-    fn Process32FirstW(h_snapshot: *mut c_void, lppe: *mut ProcessEntry32W) -> i32;
-    fn Process32NextW(h_snapshot: *mut c_void, lppe: *mut ProcessEntry32W) -> i32;
-    fn OpenProcess(dw_desired_access: u32, b_inherit_handle: i32, dw_process_id: u32) -> *mut c_void;
-    fn CloseHandle(h_object: *mut c_void) -> i32;
-    fn GetProcessTimes(
-        h_process: *mut c_void,
-        lp_creation_time: *mut FileTime,
-        lp_exit_time: *mut FileTime,
-        lp_kernel_time: *mut FileTime,
-        lp_user_time: *mut FileTime,
-    ) -> i32;
-    fn K32GetProcessMemoryInfo(process: *mut c_void, ppsmem_counters: *mut c_void, cb: u32) -> i32;
 }
 
 #[cfg(target_os = "windows")]
@@ -168,151 +143,88 @@ fn ft_to_u64(ft: &FileTime) -> u64 {
 }
 
 #[cfg(target_os = "windows")]
-fn collect_app_pids(root_pid: u32) -> Vec<u32> {
-    let snap = unsafe { CreateToolhelp32Snapshot(0x0000_0002, 0) };
-    let invalid = -1isize as *mut c_void;
-    if snap.is_null() || snap == invalid {
-        return vec![root_pid];
-    }
-
-    let mut pairs: Vec<(u32, u32)> = Vec::new();
-    let mut entry = ProcessEntry32W {
-        dw_size: std::mem::size_of::<ProcessEntry32W>() as u32,
-        cnt_usage: 0,
-        th32_process_id: 0,
-        th32_default_heap_id: 0,
-        th32_module_id: 0,
-        cnt_threads: 0,
-        th32_parent_process_id: 0,
-        pc_pri_class_base: 0,
-        dw_flags: 0,
-        sz_exe_file: [0u16; 260],
-    };
-
-    if unsafe { Process32FirstW(snap, &mut entry) } != 0 {
-        loop {
-            pairs.push((entry.th32_process_id, entry.th32_parent_process_id));
-            entry.dw_size = std::mem::size_of::<ProcessEntry32W>() as u32;
-            if unsafe { Process32NextW(snap, &mut entry) } == 0 {
-                break;
-            }
-        }
-    }
-    unsafe { CloseHandle(snap) };
-
-    let mut tree = HashSet::new();
-    tree.insert(root_pid);
-    loop {
-        let mut added = false;
-        for &(pid, ppid) in &pairs {
-            if tree.contains(&ppid) && !tree.contains(&pid) {
-                tree.insert(pid);
-                added = true;
-            }
-        }
-        if !added {
-            break;
-        }
-    }
-    tree.into_iter().collect()
-}
-
-#[cfg(target_os = "windows")]
-fn read_process_metrics(pid: u32) -> Option<(u64, u64)> {
-    // PROCESS_QUERY_LIMITED_INFORMATION (0x1000) funciona inclusive nos subprocessos sandboxed do WebView2
-    let handle = unsafe { OpenProcess(0x1000, 0, pid) };
-    if handle.is_null() {
-        return None;
-    }
-
-    let mut creation = FileTime { low: 0, high: 0 };
-    let mut exit = FileTime { low: 0, high: 0 };
-    let mut kernel = FileTime { low: 0, high: 0 };
-    let mut user = FileTime { low: 0, high: 0 };
-    let mut cpu_100ns: u64 = 0;
-
-    if unsafe { GetProcessTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user) } != 0 {
-        cpu_100ns = ft_to_u64(&kernel).saturating_add(ft_to_u64(&user));
-    }
-
-    let mut ram_bytes: u64 = 0;
-    let mut pmc2 = ProcessMemoryCountersEx2 {
-        cb: std::mem::size_of::<ProcessMemoryCountersEx2>() as u32,
-        page_fault_count: 0,
-        peak_working_set_size: 0,
-        working_set_size: 0,
-        quota_peak_paged_pool_usage: 0,
-        quota_paged_pool_usage: 0,
-        quota_peak_non_paged_pool_usage: 0,
-        quota_non_paged_pool_usage: 0,
-        pagefile_usage: 0,
-        peak_pagefile_usage: 0,
-        private_usage: 0,
-        private_working_set_size: 0,
-        shared_commit_usage: 0,
-    };
-
-    if unsafe {
-        K32GetProcessMemoryInfo(
-            handle,
-            (&mut pmc2 as *mut ProcessMemoryCountersEx2) as *mut c_void,
-            pmc2.cb,
-        )
-    } != 0
-        && pmc2.private_working_set_size > 0
-    {
-        ram_bytes = pmc2.private_working_set_size as u64;
-    } else {
-        let mut pmc1 = ProcessMemoryCountersEx {
-            cb: std::mem::size_of::<ProcessMemoryCountersEx>() as u32,
-            page_fault_count: 0,
-            peak_working_set_size: 0,
-            working_set_size: 0,
-            quota_peak_paged_pool_usage: 0,
-            quota_paged_pool_usage: 0,
-            quota_peak_non_paged_pool_usage: 0,
-            quota_non_paged_pool_usage: 0,
-            pagefile_usage: 0,
-            peak_pagefile_usage: 0,
-            private_usage: 0,
-        };
-        if unsafe {
-            K32GetProcessMemoryInfo(
-                handle,
-                (&mut pmc1 as *mut ProcessMemoryCountersEx) as *mut c_void,
-                pmc1.cb,
+fn collect_app_tree_metrics(root_pid: u32) -> Vec<(u32, u64, u64)> {
+    // NtQuerySystemInformation(SystemProcessInformation = 5) retorna exatamente o
+    // WorkingSetPrivateSize (mesma coluna "Memória" do Gerenciador de Tarefas no Win10 e Win11)
+    // e o tempo de CPU de todos os processos da árvore (incluindo subprocessos sandboxed do WebView2).
+    let mut buf_len: usize = 1024 * 1024;
+    for _ in 0..6 {
+        let mut buf: Vec<u8> = vec![0u8; buf_len];
+        let mut ret_len: u32 = 0;
+        let status = unsafe {
+            NtQuerySystemInformation(
+                5,
+                buf.as_mut_ptr() as *mut c_void,
+                buf.len() as u32,
+                &mut ret_len,
             )
-        } != 0
-        {
-            ram_bytes = if pmc1.private_usage > 0 {
-                pmc1.private_usage as u64
-            } else {
-                pmc1.working_set_size as u64
-            };
-        }
-    }
+        };
+        if status == 0 {
+            let mut all_procs: Vec<(u32, u32, u64, u64)> = Vec::new();
+            let mut offset: usize = 0;
+            let entry_size = std::mem::size_of::<SystemProcessInformation>();
+            while offset.saturating_add(entry_size) <= buf.len() {
+                let spi = unsafe {
+                    std::ptr::read_unaligned(buf.as_ptr().add(offset) as *const SystemProcessInformation)
+                };
+                let pid = spi.unique_process_id as u32;
+                let ppid = spi.inherited_from_unique_process_id as u32;
+                let cpu_100ns = (spi.kernel_time.max(0) as u64)
+                    .saturating_add(spi.user_time.max(0) as u64);
+                let private_ws_bytes = spi.working_set_private_size.max(0) as u64;
+                all_procs.push((pid, ppid, cpu_100ns, private_ws_bytes));
 
-    unsafe { CloseHandle(handle) };
-    Some((cpu_100ns, ram_bytes))
+                let step = spi.next_entry_offset as usize;
+                if step == 0 {
+                    break;
+                }
+                match offset.checked_add(step) {
+                    Some(next) if next > offset => offset = next,
+                    _ => break,
+                }
+            }
+
+            let mut tree = HashSet::new();
+            tree.insert(root_pid);
+            loop {
+                let mut added = false;
+                for &(pid, ppid, _, _) in &all_procs {
+                    if tree.contains(&ppid) && !tree.contains(&pid) {
+                        tree.insert(pid);
+                        added = true;
+                    }
+                }
+                if !added {
+                    break;
+                }
+            }
+
+            return all_procs
+                .into_iter()
+                .filter(|(pid, _, _, _)| tree.contains(pid))
+                .map(|(pid, _, cpu, ws)| (pid, cpu, ws))
+                .collect();
+        }
+        buf_len = (buf_len * 2).max((ret_len as usize).saturating_add(65536));
+    }
+    Vec::new()
 }
 
 #[cfg(target_os = "windows")]
 fn read_windows_telemetry(monitor: &mut TelemetryMonitor) -> SystemTelemetry {
-    // 1. CPU e RAM da árvore de processos do próprio Open Speak (igual ao Gerenciador de Tarefas)
-    let pids = collect_app_pids(std::process::id());
+    // 1. CPU e RAM (Working Set Privado) da árvore de processos do Open Speak (igual ao Gerenciador de Tarefas)
+    let procs = collect_app_tree_metrics(std::process::id());
     let now = Instant::now();
     let mut cur_app_times: HashMap<u32, u64> = HashMap::new();
     let mut total_app_ram_bytes: u64 = 0;
     let mut delta_app_cpu_100ns: u64 = 0;
 
-    for pid in &pids {
-        if let Some((cpu_100ns, ram_bytes)) = read_process_metrics(*pid) {
-            total_app_ram_bytes = total_app_ram_bytes.saturating_add(ram_bytes);
-            if let Some(&prev_cpu) = monitor.last_app_times.get(pid) {
-                delta_app_cpu_100ns = delta_app_cpu_100ns.saturating_add(cpu_100ns.saturating_sub(prev_cpu));
-            }
-            cur_app_times.insert(*pid, cpu_100ns);
+    for &(pid, cpu_100ns, ram_bytes) in &procs {
+        total_app_ram_bytes = total_app_ram_bytes.saturating_add(ram_bytes);
+        if let Some(&prev_cpu) = monitor.last_app_times.get(&pid) {
+            delta_app_cpu_100ns = delta_app_cpu_100ns.saturating_add(cpu_100ns.saturating_sub(prev_cpu));
         }
+        cur_app_times.insert(pid, cpu_100ns);
     }
 
     let mut app_cpu_percent: f32 = 0.0;
@@ -329,6 +241,7 @@ fn read_windows_telemetry(monitor: &mut TelemetryMonitor) -> SystemTelemetry {
     monitor.last_app_times = cur_app_times;
     monitor.last_app_instant = Some(now);
     let app_ram_mb = total_app_ram_bytes as f64 / (1024.0 * 1024.0);
+    let app_process_count = procs.len().max(1);
 
     // 2. CPU e RAM gerais do sistema (Windows)
     let mut sys_cpu_percent: f32 = 0.0;
@@ -381,7 +294,7 @@ fn read_windows_telemetry(monitor: &mut TelemetryMonitor) -> SystemTelemetry {
     SystemTelemetry {
         app_cpu_percent,
         app_ram_mb,
-        app_process_count: pids.len(),
+        app_process_count,
         sys_cpu_percent,
         sys_ram_percent,
         sys_ram_used_gb,
@@ -796,6 +709,18 @@ fn show_main_window(app: &AppHandle) {
     }
 }
 
+fn graceful_exit(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.hide();
+    }
+    let app_handle = app.clone();
+    let _ = app_handle.emit("app-closing", ());
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(120));
+        app_handle.exit(0);
+    });
+}
+
 fn main() {
     let initial_args: Vec<String> = std::env::args().collect();
     let initial_deep_link = extract_deep_link(&initial_args);
@@ -860,7 +785,7 @@ fn main() {
                         });
                     }
                     "quit" => {
-                        app_handle.exit(0);
+                        graceful_exit(app_handle);
                     }
                     _ => {}
                 })
@@ -883,10 +808,19 @@ fn main() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            // Minimiza para a bandeja do Windows ao clicar no X, mantendo a call ativa
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                let _ = window.hide();
-                api.prevent_close();
+            match event {
+                // Clicar no X desconecta da sala e fecha o aplicativo por completo
+                WindowEvent::CloseRequested { api, .. } => {
+                    api.prevent_close();
+                    graceful_exit(window.app_handle());
+                }
+                // Clicar em Minimizar (_) oculta a janela e envia direto para os ícones ocultos (bandeja), mantendo a call ativa
+                WindowEvent::Resized(size) => {
+                    if size.width == 0 && size.height == 0 && window.is_minimized().unwrap_or(false) {
+                        let _ = window.hide();
+                    }
+                }
+                _ => {}
             }
         })
         .run(tauri::generate_context!())
