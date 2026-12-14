@@ -294,6 +294,7 @@ export class RoomManager {
       serverMuted: false,
       deafened: false,
       speaking: false,
+      screenShare: null,
       afkSince: null,
       joinedAt: Date.now()
     };
@@ -374,6 +375,7 @@ export class RoomManager {
         user.channelId = explicitChannelId;
         user.serverMuted = false;
         user.speaking = false;
+        user.screenShare = null;
         const targetCh = this.channels.get(explicitChannelId);
         targetCh?.users.add(userId);
         user.afkSince = !targetCh?.isAfk && (user.muted || user.deafened) ? Date.now() : null;
@@ -383,6 +385,7 @@ export class RoomManager {
         user.channelId = null;
         user.serverMuted = false;
         user.speaking = false;
+        user.screenShare = null;
         user.afkSince = null;
       }
     }
@@ -451,6 +454,7 @@ export class RoomManager {
 
     const previousChannelId = user.channelId;
     const previousVoiceServerId = user.voiceServerId;
+    const hadScreenShare = Boolean(user.screenShare?.active);
     const channel = previousChannelId ? this.channels.get(previousChannelId) : null;
     let removedChannelId = null;
 
@@ -468,7 +472,8 @@ export class RoomManager {
       serverId: user.serverId || null,
       voiceServerId: previousVoiceServerId || null,
       previousChannelId,
-      removedChannelId
+      removedChannelId,
+      hadScreenShare
     };
   }
 
@@ -478,6 +483,7 @@ export class RoomManager {
 
     const previousChannelId = user.channelId;
     const previousVoiceServerId = user.voiceServerId;
+    const hadScreenShare = Boolean(user.screenShare?.active);
     let removedChannelId = null;
 
     if (previousChannelId) {
@@ -495,6 +501,7 @@ export class RoomManager {
     user.voiceServerId = null;
     user.serverMuted = false;
     user.speaking = false;
+    user.screenShare = null;
     user.afkSince = null;
 
     return {
@@ -502,6 +509,7 @@ export class RoomManager {
       previousChannelId,
       previousVoiceServerId,
       removedChannelId,
+      hadScreenShare,
       user: this.serializeUser(user)
     };
   }
@@ -816,6 +824,8 @@ export class RoomManager {
     user.voiceServerId = targetChannel.serverId;
     user.channelId = targetChannelId;
     user.speaking = false;
+    const hadScreenShare = Boolean(user.screenShare?.active);
+    user.screenShare = null;
     targetChannel.users.add(userId);
     if (targetChannel.isAfk) {
       user.afkSince = null;
@@ -831,6 +841,7 @@ export class RoomManager {
       previousVoiceServerId,
       voiceServerId: targetChannel.serverId,
       previousChannelId,
+      hadScreenShare,
       channelId: targetChannelId,
       channelMuted: Boolean(targetChannel.mutedRoom || targetChannel.isAfk),
       channelAfk: Boolean(targetChannel.isAfk),
@@ -865,6 +876,28 @@ export class RoomManager {
       user.speaking = Boolean(user.channelId) && !user.muted && !user.serverMuted && !isMutedRoom && !user.deafened && patch.speaking;
     }
 
+    return this.serializeUser(user);
+  }
+
+  setUserScreenShare(userId, rawState = null) {
+    const user = this.users.get(userId);
+    if (!user) return null;
+    if (!rawState || !rawState.active || !user.channelId) {
+      user.screenShare = null;
+      return this.serializeUser(user);
+    }
+    const allowedRes = new Set(['480p', '720p', '1080p']);
+    const allowedFps = new Set([15, 30, 60]);
+    const resolution = allowedRes.has(String(rawState.resolution)) ? String(rawState.resolution) : '720p';
+    const parsedFps = Number(rawState.fps);
+    const fps = allowedFps.has(parsedFps) ? parsedFps : 30;
+    user.screenShare = {
+      active: true,
+      resolution,
+      fps,
+      hasAudio: Boolean(rawState.hasAudio),
+      startedAt: user.screenShare?.startedAt || Date.now()
+    };
     return this.serializeUser(user);
   }
 
@@ -1147,7 +1180,8 @@ export class RoomManager {
       muted: user.muted,
       serverMuted: user.serverMuted,
       deafened: user.deafened,
-      speaking: user.speaking
+      speaking: user.speaking,
+      screenShare: user.screenShare ? { ...user.screenShare } : null
     };
   }
 

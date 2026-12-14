@@ -54,15 +54,27 @@ function optimizeOpusSdp(sdp) {
 }
 
 export class RtcManager {
-  constructor({ iceServers = [], getLocalStream, sendSignal, onRemoteStream, onPeerRemoved, onPeerStateChange, onPeerStats }) {
+  constructor({
+    iceServers = [],
+    getLocalStream,
+    sendSignal,
+    onRemoteStream,
+    onRemoteScreenStream,
+    onRemoteScreenEnded,
+    onPeerRemoved,
+    onPeerStateChange,
+    onPeerStats
+  }) {
     this.iceServers = iceServers;
     this.getLocalStream = getLocalStream;
     this.sendSignal = sendSignal;
     this.onRemoteStream = onRemoteStream || (() => {});
+    this.onRemoteScreenStream = onRemoteScreenStream || (() => {});
+    this.onRemoteScreenEnded = onRemoteScreenEnded || (() => {});
     this.onPeerRemoved = onPeerRemoved || (() => {});
     this.onPeerStateChange = onPeerStateChange || (() => {});
     this.onPeerStats = onPeerStats || (() => {});
-    this.peers = new Map(); // peerId -> { pc, iceQueue, remoteStream, state, rttMs, relayed }
+    this.peers = new Map(); // peerId -> { pc, iceQueue, remoteStream, remoteScreenStream, screenSenders, ... }
     this.statsTimer = null;
   }
 
@@ -86,6 +98,10 @@ export class RtcManager {
       isInitiator,
       iceQueue: [],
       remoteStream: null,
+      remoteScreenStream: null,
+      screenSenders: [],
+      negotiating: false,
+      pendingNegotiate: false,
       state: 'connecting',
       rttMs: null,
       relayed: false,
@@ -114,9 +130,50 @@ export class RtcManager {
     };
 
     pc.ontrack = (event) => {
-      const stream = event.streams && event.streams[0]
-        ? event.streams[0]
-        : new MediaStream([event.track]);
+      const incomingStream = event.streams && event.streams[0] ? event.streams[0] : null;
+      const isScreenTrack =
+        event.track.kind === 'video' ||
+        Boolean(incomingStream && incomingStream.getVideoTracks().length > 0) ||
+        Boolean(
+          entry.remoteStream &&
+            incomingStream &&
+            incomingStream.id &&
+            incomingStream.id !== entry.remoteStream.id
+        );
+
+      if (isScreenTrack) {
+        if (!entry.remoteScreenStream) {
+          entry.remoteScreenStream = new MediaStream();
+        }
+        const alreadyHas = entry.remoteScreenStream.getTracks().some((t) => t.id === event.track.id);
+        if (!alreadyHas) {
+          // Substitui track antigo do mesmo tipo se houver renegociação
+          for (const oldTrack of entry.remoteScreenStream.getTracks()) {
+            if (oldTrack.kind === event.track.kind && oldTrack.id !== event.track.id) {
+              entry.remoteScreenStream.removeTrack(oldTrack);
+            }
+          }
+          entry.remoteScreenStream.addTrack(event.track);
+        }
+
+        if (event.track.kind === 'video') {
+          event.track.onended = () => {
+            if (!entry.remoteScreenStream) return;
+            entry.remoteScreenStream.removeTrack(event.track);
+            if (entry.remoteScreenStream.getVideoTracks().length === 0) {
+              entry.remoteScreenStream = null;
+              this.onRemoteScreenEnded(peerId);
+            }
+          };
+        }
+
+        if (entry.remoteScreenStream.getVideoTracks().length > 0) {
+          this.onRemoteScreenStream(peerId, entry.remoteScreenStream);
+        }
+        return;
+      }
+
+      const stream = incomingStream || new MediaStream([event.track]);
       entry.remoteStream = stream;
       this.onRemoteStream(peerId, stream);
     };
@@ -230,8 +287,7 @@ export class RtcManager {
       try {
         const offer = await current.pc.createOffer({
           iceRestart: true,
-          offerToReceiveAudio: true,
-          offerToReceiveVideo: false
+          offerToReceiveAudio: true
         });
         const tuned = { type: offer.type, sdp: optimizeOpusSdp(offer.sdp) };
         await current.pc.setLocalDescription(tuned);
@@ -253,8 +309,7 @@ export class RtcManager {
     const entry = this.createPeerConnection(peerId, true);
     try {
       const offer = await entry.pc.createOffer({
-        offerToReceiveAudio: true,
-        offerToReceiveVideo: false
+        offerToReceiveAudio: true
       });
       const tuned = { type: offer.type, sdp: optimizeOpusSdp(offer.sdp) };
       await entry.pc.setLocalDescription(tuned);
@@ -351,8 +406,7 @@ export class RtcManager {
       try {
         const offer = await entry.pc.createOffer({
           iceRestart: true,
-          offerToReceiveAudio: true,
-          offerToReceiveVideo: false
+          offerToReceiveAudio: true
         });
         const tuned = { type: offer.type, sdp: optimizeOpusSdp(offer.sdp) };
         await entry.pc.setLocalDescription(tuned);
@@ -363,6 +417,121 @@ export class RtcManager {
     }
   }
 
+  async applyVideoSenderParams(sender, { maxBitrate, maxFramerate } = {}) {
+    if (!sender || typeof sender.getParameters !== 'function' || typeof sender.setParameters !== 'function') return;
+    try {
+      const params = sender.getParameters();
+      if (!params.encodings || params.encodings.length === 0) {
+        params.encodings = [{}];
+      }
+      if (Number.isFinite(maxBitrate) && maxBitrate > 0) {
+        params.encodings[0].maxBitrate = Math.round(maxBitrate);
+      }
+      if (Number.isFinite(maxFramerate) && maxFramerate > 0) {
+        params.encodings[0].maxFramerate = Math.round(maxFramerate);
+      }
+      await sender.setParameters(params);
+    } catch (err) {
+      console.warn('Aviso ao configurar bitrate/FPS da live:', err);
+    }
+  }
+
+  async negotiatePeer(peerId) {
+    const entry = this.peers.get(peerId);
+    if (!entry || !entry.pc || entry.pc.connectionState === 'closed') return;
+    if (entry.negotiating) {
+      entry.pendingNegotiate = true;
+      return;
+    }
+    entry.negotiating = true;
+    try {
+      const offer = await entry.pc.createOffer();
+      const tuned = { type: offer.type, sdp: optimizeOpusSdp(offer.sdp) };
+      await entry.pc.setLocalDescription(tuned);
+      this.sendSignal(peerId, { kind: 'offer', sdp: entry.pc.localDescription });
+    } catch (err) {
+      console.warn(`Erro ao renegociar live com ${peerId}:`, err);
+    } finally {
+      entry.negotiating = false;
+      if (entry.pendingNegotiate) {
+        entry.pendingNegotiate = false;
+        this.negotiatePeer(peerId);
+      }
+    }
+  }
+
+  async attachScreenToPeer(peerId, screenStream, { maxBitrate, maxFramerate } = {}) {
+    const entry = this.peers.get(peerId);
+    if (!entry || !entry.pc || !screenStream) return false;
+
+    // Remove senders antigos se já estava enviando para este peer
+    if (entry.screenSenders.length > 0) {
+      for (const sender of entry.screenSenders) {
+        try {
+          entry.pc.removeTrack(sender);
+        } catch {}
+      }
+      entry.screenSenders = [];
+    }
+
+    const videoTracks = screenStream.getVideoTracks();
+    const audioTracks = screenStream.getAudioTracks();
+    const orderedTracks = [...videoTracks, ...audioTracks];
+    if (orderedTracks.length === 0) return false;
+
+    for (const track of orderedTracks) {
+      const sender = entry.pc.addTrack(track, screenStream);
+      entry.screenSenders.push(sender);
+      if (track.kind === 'video') {
+        await this.applyVideoSenderParams(sender, { maxBitrate, maxFramerate });
+      }
+    }
+
+    await this.negotiatePeer(peerId);
+    return true;
+  }
+
+  async detachScreenFromPeer(peerId) {
+    const entry = this.peers.get(peerId);
+    if (!entry || !entry.pc || entry.screenSenders.length === 0) return;
+
+    for (const sender of entry.screenSenders) {
+      try {
+        entry.pc.removeTrack(sender);
+      } catch {}
+    }
+    entry.screenSenders = [];
+    await this.negotiatePeer(peerId);
+  }
+
+  async detachScreenFromAll() {
+    const tasks = [];
+    for (const [peerId, entry] of this.peers.entries()) {
+      if (entry.screenSenders && entry.screenSenders.length > 0) {
+        tasks.push(this.detachScreenFromPeer(peerId));
+      }
+    }
+    await Promise.allSettled(tasks);
+  }
+
+  async updateScreenEncoding({ maxBitrate, maxFramerate } = {}) {
+    const tasks = [];
+    for (const entry of this.peers.values()) {
+      for (const sender of entry.screenSenders || []) {
+        if (sender.track?.kind === 'video') {
+          tasks.push(this.applyVideoSenderParams(sender, { maxBitrate, maxFramerate }));
+        }
+      }
+    }
+    await Promise.allSettled(tasks);
+  }
+
+  clearRemoteScreen(peerId) {
+    const entry = this.peers.get(peerId);
+    if (!entry) return;
+    entry.remoteScreenStream = null;
+  }
+
   getPeerState(peerId) {
     return this.peers.get(peerId)?.state || null;
   }
@@ -370,16 +539,22 @@ export class RtcManager {
   removePeer(peerId) {
     const entry = this.peers.get(peerId);
     if (!entry) return;
+    const hadRemoteScreen = Boolean(entry.remoteScreenStream);
     clearTimeout(entry.restartTimer);
     entry.restartTimer = null;
     entry.pc.onicecandidate = null;
     entry.pc.ontrack = null;
     entry.pc.onconnectionstatechange = null;
     entry.pc.oniceconnectionstatechange = null;
+    entry.screenSenders = [];
+    entry.remoteScreenStream = null;
     try {
       entry.pc.close();
     } catch {}
     this.peers.delete(peerId);
+    if (hadRemoteScreen) {
+      this.onRemoteScreenEnded(peerId);
+    }
     this.onPeerRemoved(peerId);
   }
 

@@ -1,5 +1,5 @@
 import { AudioEngine } from './audio.js?v=23';
-import { RtcManager } from './rtc.js?v=23';
+import { RtcManager } from './rtc.js?v=26';
 
 const PREFS_KEY = 'openspeak_prefs_v1';
 const AUDIO_MIGRATION_VERSION = 4;
@@ -330,8 +330,30 @@ const el = {
   btnDeafen: document.getElementById('btn-deafen'),
   iconHeadsetOn: document.getElementById('icon-headset-on'),
   iconHeadsetOff: document.getElementById('icon-headset-off'),
+  btnScreenShare: document.getElementById('btn-screen-share'),
+  btnScreenShareLabel: document.getElementById('btn-screen-share-label'),
   btnSettings: document.getElementById('btn-settings'),
   btnDisconnect: document.getElementById('btn-disconnect'),
+
+  liveStreamsBar: document.getElementById('live-streams-bar'),
+  screenStage: document.getElementById('screen-stage'),
+  screenStageTitle: document.getElementById('screen-stage-title'),
+  screenStageMeta: document.getElementById('screen-stage-meta'),
+  screenStageViewers: document.getElementById('screen-stage-viewers'),
+  screenVolWrap: document.getElementById('screen-vol-wrap'),
+  sliderScreenVol: document.getElementById('slider-screen-vol'),
+  btnScreenQuality: document.getElementById('btn-screen-quality'),
+  btnScreenFullscreen: document.getElementById('btn-screen-fullscreen'),
+  btnScreenClose: document.getElementById('btn-screen-close'),
+  screenVideo: document.getElementById('screen-video'),
+
+  modalScreenShare: document.getElementById('modal-screen-share'),
+  screenShareModalTitle: document.getElementById('screen-share-modal-title'),
+  formScreenShare: document.getElementById('form-screen-share'),
+  screenAudioField: document.getElementById('screen-audio-field'),
+  checkScreenAudio: document.getElementById('check-screen-audio'),
+  screenQualityHint: document.getElementById('screen-quality-hint'),
+  btnStartScreenSubmit: document.getElementById('btn-start-screen-submit'),
 
   activeChannelName: document.getElementById('active-channel-name'),
   activeChannelDesc: document.getElementById('active-channel-desc'),
@@ -580,6 +602,15 @@ const state = {
   renamingCategoryId: null,
   editingChannelId: null,
   draggingUser: null,
+  screenStream: null,
+  screenSharing: false,
+  screenResolution: '720p',
+  screenFps: 30,
+  screenHasAudio: true,
+  screenWatchers: new Set(),
+  watchingStreamerId: null,
+  watchingStream: null,
+  screenModalEditMode: false,
   draggingChannel: null,
   accounts: [],
   accountSearch: '',
@@ -654,8 +685,25 @@ const rtc = new RtcManager({
     }
     audio.attachRemoteStream(peerId, stream);
   },
+  onRemoteScreenStream: (peerId, stream) => {
+    if (state.watchingStreamerId !== peerId) return;
+    state.watchingStream = stream;
+    renderScreenStage();
+  },
+  onRemoteScreenEnded: (peerId) => {
+    if (state.watchingStreamerId === peerId) {
+      stopWatchingScreen({ notifyServer: false, silent: true });
+    }
+  },
   onPeerRemoved: (peerId) => {
     audio.detachRemoteStream(peerId);
+    if (state.screenWatchers.has(peerId)) {
+      state.screenWatchers.delete(peerId);
+      renderScreenStage();
+    }
+    if (state.watchingStreamerId === peerId) {
+      stopWatchingScreen({ notifyServer: false, silent: true });
+    }
     updateVoicePingSummary();
   },
   onPeerStateChange: (peerId, connState) => {
@@ -1612,6 +1660,7 @@ function connectWebSocket() {
 
         renderChannelTree();
         renderActiveChannelHeader();
+        renderLiveStreamsBar();
         renderChatHistory(msg.messages || []);
         if (msg.currentChannelId) syncUrlChannel(msg.currentChannelId);
         appendSystemMessage(
@@ -1661,6 +1710,8 @@ function connectWebSocket() {
         state.serverState = msg.state || { serverId: null, channels: [], totalUsers: 0 };
 
         if (msg.voiceChanged) {
+          stopScreenShare({ notifyServer: false, silent: true });
+          stopWatchingScreen({ notifyServer: false, silent: true });
           rtc.closeAll();
           state.currentChannelId = msg.currentChannelId || null;
           state.voiceServerId = msg.voiceServerId || null;
@@ -1696,6 +1747,7 @@ function connectWebSocket() {
         renderServerRail();
         renderChannelTree();
         renderActiveChannelHeader();
+        renderLiveStreamsBar();
         if (msg.notice) showToast(msg.notice);
 
         if (msg.voiceChanged && Array.isArray(msg.peers) && msg.peers.length > 0) {
@@ -1727,6 +1779,35 @@ function connectWebSocket() {
         renderChannelTree();
         renderActiveChannelHeader();
         renderActiveVoiceBar();
+        renderLiveStreamsBar();
+        renderScreenStage();
+        break;
+      }
+
+      case 'screen-watcher': {
+        if (!state.screenSharing || !state.screenStream) break;
+        const watcherId = msg.watcherId;
+        if (!watcherId) break;
+        if (msg.watching) {
+          state.screenWatchers.add(watcherId);
+          const preset = getScreenPreset(state.screenResolution, state.screenFps);
+          rtc.attachScreenToPeer(watcherId, state.screenStream, {
+            maxBitrate: preset.maxBitrate,
+            maxFramerate: preset.fps
+          });
+        } else {
+          state.screenWatchers.delete(watcherId);
+          rtc.detachScreenFromPeer(watcherId);
+        }
+        renderScreenStage();
+        break;
+      }
+
+      case 'screen-share-stopped': {
+        if (state.watchingStreamerId && state.watchingStreamerId === msg.userId) {
+          stopWatchingScreen({ notifyServer: false, silent: false });
+        }
+        renderLiveStreamsBar();
         break;
       }
 
@@ -1736,6 +1817,8 @@ function connectWebSocket() {
       }
 
       case 'channel-joined': {
+        stopScreenShare({ notifyServer: false, silent: true });
+        stopWatchingScreen({ notifyServer: false, silent: true });
         state.currentChannelId = msg.channelId;
         state.voiceServerId = msg.voiceServerId || state.activeServerId;
         state.voiceServerName = msg.voiceServerName || state.activeServer?.name || '';
@@ -1750,6 +1833,7 @@ function connectWebSocket() {
         closeModal('modal-password');
         renderChannelTree();
         renderActiveChannelHeader();
+        renderLiveStreamsBar();
         renderChatHistory(msg.messages || []);
         syncUrlChannel(msg.channelId);
 
@@ -1781,6 +1865,8 @@ function connectWebSocket() {
       }
 
       case 'channel-left': {
+        stopScreenShare({ notifyServer: false, silent: true });
+        stopWatchingScreen({ notifyServer: false, silent: true });
         rtc.closeAll();
         state.currentChannelId = null;
         state.voiceServerId = null;
@@ -1795,6 +1881,7 @@ function connectWebSocket() {
         renderServerRail();
         renderChannelTree();
         renderActiveChannelHeader();
+        renderLiveStreamsBar();
         renderChatHistory([]);
         appendSystemMessage('Você desconectou da sala de voz. Clique em qualquer sala para entrar novamente.');
         if (msg.notice) showToast(msg.notice);
@@ -2036,6 +2123,8 @@ function connectWebSocket() {
 
   ws.onclose = () => {
     stopPingLoop();
+    stopScreenShare({ notifyServer: false, silent: true });
+    stopWatchingScreen({ notifyServer: false, silent: true });
     state.connected = false;
     state.ws = null;
     rtc.closeAll();
@@ -2500,6 +2589,29 @@ function createRoomNode(ch) {
 
       const badges = document.createElement('div');
       badges.className = 'user-badges';
+
+      if (user.screenShare?.active) {
+        const liveBadge = document.createElement('button');
+        liveBadge.type = 'button';
+        liveBadge.className = 'user-live-badge';
+        liveBadge.textContent = 'AO VIVO';
+        liveBadge.title = isSelf
+          ? `Você está transmitindo (${user.screenShare.resolution} • ${user.screenShare.fps} FPS)`
+          : `Assistir transmissão de ${user.nickname} (${user.screenShare.resolution} • ${user.screenShare.fps} FPS)`;
+        liveBadge.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          if (isSelf) {
+            renderScreenStage();
+            return;
+          }
+          if (!inMyChannel) {
+            showToast(`Entre na sala #${ch.name} para assistir a live de ${user.nickname}.`);
+            return;
+          }
+          startWatchingScreen(user.id);
+        });
+        badges.appendChild(liveBadge);
+      }
 
       if (user.serverMuted) {
         const chip = document.createElement('span');
@@ -4074,8 +4186,412 @@ function syncVoiceButtons() {
 
   el.selfSpeakingDot.classList.toggle('muted', micOff && !deafOff);
   el.selfSpeakingDot.classList.toggle('deafened', deafOff);
+
+  if (el.btnScreenShare) {
+    const canShare = Boolean(state.connected && state.currentChannelId && !audio.channelAfk);
+    el.btnScreenShare.disabled = !canShare && !state.screenSharing;
+    el.btnScreenShare.classList.toggle('live-active', state.screenSharing);
+    el.btnScreenShare.setAttribute('aria-pressed', String(state.screenSharing));
+    if (el.btnScreenShareLabel) {
+      el.btnScreenShareLabel.textContent = state.screenSharing ? 'Parar' : 'Tela';
+    }
+    el.btnScreenShare.title = state.screenSharing
+      ? `Parar transmissão (${state.screenResolution} • ${state.screenFps} FPS)`
+      : canShare
+        ? 'Compartilhar tela (P2P leve sob demanda)'
+        : 'Entre em uma sala de voz para compartilhar tela';
+  }
   updateVoiceModeLabel();
 }
+
+// =========================================================================
+// Compartilhamento de Tela (P2P Sob Demanda — 0% de peso quando desligado)
+// =========================================================================
+const SCREEN_RES_MAP = {
+  '480p': { width: 854, height: 480 },
+  '720p': { width: 1280, height: 720 },
+  '1080p': { width: 1920, height: 1080 }
+};
+
+const SCREEN_BITRATE_MAP = {
+  '480p': { 15: 650_000, 30: 1_000_000, 60: 1_500_000 },
+  '720p': { 15: 1_300_000, 30: 2_200_000, 60: 3_200_000 },
+  '1080p': { 15: 2_400_000, 30: 4_000_000, 60: 5_800_000 }
+};
+
+function getScreenPreset(resolution = '720p', fps = 30) {
+  const resKey = SCREEN_RES_MAP[resolution] ? resolution : '720p';
+  const fpsNum = [15, 30, 60].includes(Number(fps)) ? Number(fps) : 30;
+  const dims = SCREEN_RES_MAP[resKey];
+  const maxBitrate = SCREEN_BITRATE_MAP[resKey][fpsNum] || 2_200_000;
+  return { resolution: resKey, fps: fpsNum, width: dims.width, height: dims.height, maxBitrate };
+}
+
+function syncScreenModalUi() {
+  document.querySelectorAll('[data-screen-res]').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.screenRes === state.screenResolution);
+  });
+  document.querySelectorAll('[data-screen-fps]').forEach((btn) => {
+    btn.classList.toggle('active', Number(btn.dataset.screenFps) === Number(state.screenFps));
+  });
+  const preset = getScreenPreset(state.screenResolution, state.screenFps);
+  const mbps = (preset.maxBitrate / 1_000_000).toFixed(1);
+  if (el.screenQualityHint) {
+    el.screenQualityHint.textContent = `~${mbps} Mbps • P2P direto`;
+  }
+  if (el.screenShareModalTitle) {
+    el.screenShareModalTitle.textContent = state.screenModalEditMode
+      ? 'Qualidade da Transmissão'
+      : 'Compartilhar Tela (Live)';
+  }
+  if (el.btnStartScreenSubmit) {
+    el.btnStartScreenSubmit.textContent = state.screenModalEditMode
+      ? 'Aplicar qualidade agora'
+      : 'Escolher tela e iniciar';
+  }
+  if (el.screenAudioField) {
+    el.screenAudioField.classList.toggle('hidden', state.screenModalEditMode);
+  }
+}
+
+function openScreenShareModal(editMode = false) {
+  state.screenModalEditMode = Boolean(editMode);
+  if (el.checkScreenAudio) {
+    el.checkScreenAudio.checked = Boolean(state.screenHasAudio);
+  }
+  syncScreenModalUi();
+  openModal('modal-screen-share');
+}
+
+function getCurrentChannelLiveUsers() {
+  if (!state.currentChannelId) return [];
+  const ch = findChannelById(state.currentChannelId);
+  if (!ch || !Array.isArray(ch.users)) return [];
+  return ch.users.filter((u) => Boolean(u.screenShare?.active));
+}
+
+function renderLiveStreamsBar() {
+  if (!el.liveStreamsBar) return;
+  const liveUsers = getCurrentChannelLiveUsers();
+  if (liveUsers.length === 0) {
+    el.liveStreamsBar.classList.add('hidden');
+    el.liveStreamsBar.replaceChildren();
+    return;
+  }
+
+  el.liveStreamsBar.replaceChildren();
+  for (const u of liveUsers) {
+    const isSelf = u.id === state.userId;
+    const isWatching = state.watchingStreamerId === u.id;
+    const chip = document.createElement('div');
+    chip.className = 'live-stream-chip';
+
+    const pill = document.createElement('span');
+    pill.className = 'live-pill';
+    pill.textContent = 'AO VIVO';
+
+    const label = document.createElement('span');
+    label.textContent = `${u.nickname} (${u.screenShare.resolution} • ${u.screenShare.fps} FPS)`;
+
+    const actionBtn = document.createElement('button');
+    actionBtn.type = 'button';
+    if (isSelf) {
+      actionBtn.className = 'btn-danger-sm';
+      actionBtn.textContent = 'Parar Live';
+      actionBtn.addEventListener('click', () => stopScreenShare());
+    } else if (isWatching) {
+      actionBtn.className = 'btn-secondary btn-sm';
+      actionBtn.textContent = 'Assistindo ✓';
+      actionBtn.addEventListener('click', () => stopWatchingScreen());
+    } else {
+      actionBtn.className = 'btn-primary btn-sm';
+      actionBtn.textContent = 'Assistir';
+      actionBtn.addEventListener('click', () => startWatchingScreen(u.id));
+    }
+
+    chip.append(pill, label, actionBtn);
+    el.liveStreamsBar.appendChild(chip);
+  }
+  el.liveStreamsBar.classList.remove('hidden');
+}
+
+function renderScreenStage() {
+  if (!el.screenStage || !el.screenVideo) return;
+
+  if (state.watchingStreamerId) {
+    const ch = findChannelById(state.currentChannelId);
+    const streamer = ch?.users?.find((u) => u.id === state.watchingStreamerId);
+    el.screenStage.classList.remove('hidden');
+    el.screenStageTitle.textContent = streamer
+      ? `Live de ${streamer.nickname}`
+      : 'Carregando transmissão...';
+    el.screenStageMeta.textContent = streamer?.screenShare
+      ? `${streamer.screenShare.resolution} • ${streamer.screenShare.fps} FPS`
+      : 'Conectando...';
+    el.screenStageViewers.classList.add('hidden');
+    el.btnScreenQuality.classList.add('hidden');
+    el.screenVolWrap.classList.remove('hidden');
+    el.btnScreenClose.textContent = 'Fechar Live';
+
+    el.screenVideo.muted = false;
+    el.screenVideo.volume = Math.max(0, Math.min(1, Number(el.sliderScreenVol?.value ?? 80) / 100));
+    if (state.watchingStream && el.screenVideo.srcObject !== state.watchingStream) {
+      el.screenVideo.srcObject = state.watchingStream;
+      el.screenVideo.play().catch(() => {});
+    }
+    return;
+  }
+
+  if (state.screenSharing && state.screenStream) {
+    el.screenStage.classList.remove('hidden');
+    el.screenStageTitle.textContent = 'Sua transmissão (prévia)';
+    el.screenStageMeta.textContent = `${state.screenResolution} • ${state.screenFps} FPS`;
+    const count = state.screenWatchers.size;
+    el.screenStageViewers.textContent = count === 1 ? '1 assistindo' : `${count} assistindo`;
+    el.screenStageViewers.classList.remove('hidden');
+    el.btnScreenQuality.classList.remove('hidden');
+    el.screenVolWrap.classList.add('hidden');
+    el.btnScreenClose.textContent = 'Parar Live';
+
+    el.screenVideo.muted = true;
+    if (el.screenVideo.srcObject !== state.screenStream) {
+      el.screenVideo.srcObject = state.screenStream;
+      el.screenVideo.play().catch(() => {});
+    }
+    return;
+  }
+
+  if (el.screenVideo.srcObject) {
+    el.screenVideo.pause();
+    el.screenVideo.srcObject = null;
+  }
+  el.screenStage.classList.add('hidden');
+}
+
+async function startScreenShare() {
+  if (!state.connected || !state.currentChannelId) {
+    showToast('Entre em uma sala de voz primeiro.', true);
+    return;
+  }
+  if (!navigator.mediaDevices?.getDisplayMedia) {
+    showToast('Seu navegador/sistema não suporta captura de tela.', true);
+    return;
+  }
+
+  const preset = getScreenPreset(state.screenResolution, state.screenFps);
+  const wantAudio = Boolean(el.checkScreenAudio?.checked);
+  state.screenHasAudio = wantAudio;
+
+  let stream = null;
+  try {
+    stream = await navigator.mediaDevices.getDisplayMedia({
+      video: {
+        width: { ideal: preset.width, max: preset.width },
+        height: { ideal: preset.height, max: preset.height },
+        frameRate: { ideal: preset.fps, max: preset.fps }
+      },
+      audio: wantAudio
+    });
+  } catch (err) {
+    if (err?.name === 'NotAllowedError' || err?.name === 'AbortError') {
+      return;
+    }
+    showToast(`Não foi possível iniciar a transmissão: ${err?.message || 'erro desconhecido'}`, true);
+    return;
+  }
+
+  const videoTrack = stream.getVideoTracks()[0];
+  if (!videoTrack) {
+    stream.getTracks().forEach((t) => t.stop());
+    showToast('Nenhuma tela de vídeo foi selecionada.', true);
+    return;
+  }
+
+  try {
+    if ('contentHint' in videoTrack) {
+      videoTrack.contentHint = preset.fps >= 30 ? 'motion' : 'detail';
+    }
+  } catch {}
+
+  videoTrack.addEventListener('ended', () => {
+    stopScreenShare({ notifyServer: true, silent: false });
+  });
+
+  stopWatchingScreen({ notifyServer: true, silent: true });
+
+  state.screenStream = stream;
+  state.screenSharing = true;
+  state.screenWatchers.clear();
+  state.screenHasAudio = stream.getAudioTracks().length > 0;
+
+  closeModal('modal-screen-share');
+  sendWs({
+    type: 'screen-share-state',
+    active: true,
+    resolution: preset.resolution,
+    fps: preset.fps,
+    hasAudio: state.screenHasAudio
+  });
+  syncVoiceButtons();
+  renderScreenStage();
+  showToast(`Transmissão iniciada (${preset.resolution} • ${preset.fps} FPS)! Quem quiser pode clicar em Assistir.`);
+}
+
+async function applyLiveQualityChange() {
+  if (!state.screenSharing || !state.screenStream) return;
+  const preset = getScreenPreset(state.screenResolution, state.screenFps);
+  const videoTrack = state.screenStream.getVideoTracks()[0];
+  if (videoTrack) {
+    try {
+      await videoTrack.applyConstraints({
+        width: { ideal: preset.width, max: preset.width },
+        height: { ideal: preset.height, max: preset.height },
+        frameRate: { ideal: preset.fps, max: preset.fps }
+      });
+      if ('contentHint' in videoTrack) {
+        videoTrack.contentHint = preset.fps >= 30 ? 'motion' : 'detail';
+      }
+    } catch (err) {
+      console.warn('Aviso ao ajustar constraints da tela:', err);
+    }
+  }
+  await rtc.updateScreenEncoding({
+    maxBitrate: preset.maxBitrate,
+    maxFramerate: preset.fps
+  });
+  sendWs({
+    type: 'screen-share-state',
+    active: true,
+    resolution: preset.resolution,
+    fps: preset.fps,
+    hasAudio: state.screenHasAudio
+  });
+  closeModal('modal-screen-share');
+  syncVoiceButtons();
+  renderScreenStage();
+  showToast(`Qualidade atualizada para ${preset.resolution} • ${preset.fps} FPS!`);
+}
+
+function stopScreenShare({ notifyServer = true, silent = false } = {}) {
+  const wasSharing = state.screenSharing || Boolean(state.screenStream);
+  state.screenSharing = false;
+  state.screenWatchers.clear();
+
+  if (state.screenStream) {
+    for (const track of state.screenStream.getTracks()) {
+      try {
+        track.stop();
+      } catch {}
+    }
+    state.screenStream = null;
+  }
+
+  if (wasSharing) {
+    rtc.detachScreenFromAll();
+    if (notifyServer && state.connected) {
+      sendWs({ type: 'screen-share-state', active: false });
+    }
+    if (!silent) {
+      showToast('Transmissão de tela encerrada.');
+    }
+  }
+
+  syncVoiceButtons();
+  renderScreenStage();
+  renderLiveStreamsBar();
+}
+
+function startWatchingScreen(streamerId) {
+  if (!streamerId || streamerId === state.userId || !state.currentChannelId) return;
+  if (state.watchingStreamerId === streamerId) return;
+  if (state.watchingStreamerId) {
+    stopWatchingScreen({ notifyServer: true, silent: true });
+  }
+  rtc.clearRemoteScreen(streamerId);
+  state.watchingStreamerId = streamerId;
+  state.watchingStream = null;
+  sendWs({ type: 'watch-screen', streamerId, watching: true });
+  renderScreenStage();
+  renderLiveStreamsBar();
+}
+
+function stopWatchingScreen({ notifyServer = true, silent = false } = {}) {
+  const prevStreamer = state.watchingStreamerId;
+  if (!prevStreamer) return;
+  state.watchingStreamerId = null;
+  state.watchingStream = null;
+  rtc.clearRemoteScreen(prevStreamer);
+  if (notifyServer && state.connected) {
+    sendWs({ type: 'watch-screen', streamerId: prevStreamer, watching: false });
+  }
+  if (document.fullscreenElement === el.screenVideo) {
+    document.exitFullscreen().catch(() => {});
+  }
+  renderScreenStage();
+  renderLiveStreamsBar();
+  if (!silent) {
+    showToast('Você saiu da transmissão.');
+  }
+}
+
+el.btnScreenShare?.addEventListener('click', () => {
+  if (state.screenSharing) {
+    stopScreenShare({ notifyServer: true, silent: false });
+  } else {
+    openScreenShareModal(false);
+  }
+});
+
+document.querySelectorAll('[data-screen-res]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    state.screenResolution = btn.dataset.screenRes || '720p';
+    syncScreenModalUi();
+  });
+});
+
+document.querySelectorAll('[data-screen-fps]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    state.screenFps = Number(btn.dataset.screenFps) || 30;
+    syncScreenModalUi();
+  });
+});
+
+el.formScreenShare?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (state.screenModalEditMode && state.screenSharing) {
+    await applyLiveQualityChange();
+  } else {
+    await startScreenShare();
+  }
+});
+
+el.btnScreenQuality?.addEventListener('click', () => {
+  if (state.screenSharing) openScreenShareModal(true);
+});
+
+el.btnScreenClose?.addEventListener('click', () => {
+  if (state.watchingStreamerId) {
+    stopWatchingScreen({ notifyServer: true, silent: false });
+  } else if (state.screenSharing) {
+    stopScreenShare({ notifyServer: true, silent: false });
+  }
+});
+
+el.btnScreenFullscreen?.addEventListener('click', () => {
+  const target = el.screenVideo;
+  if (!target) return;
+  if (document.fullscreenElement) {
+    document.exitFullscreen().catch(() => {});
+  } else if (target.requestFullscreen) {
+    target.requestFullscreen().catch(() => {});
+  }
+});
+
+el.sliderScreenVol?.addEventListener('input', () => {
+  if (el.screenVideo && state.watchingStreamerId) {
+    el.screenVideo.volume = Math.max(0, Math.min(1, Number(el.sliderScreenVol.value) / 100));
+  }
+});
 
 // Modais
 function openModal(id) {
@@ -5297,7 +5813,8 @@ window.addEventListener('keydown', (e) => {
       'modal-settings',
       'modal-admin',
       'modal-bans',
-      'modal-profile'
+      'modal-profile',
+      'modal-screen-share'
     ].forEach(closeModal);
     return;
   }
@@ -5533,6 +6050,8 @@ function initTauriBridge() {
   });
   tauriEvent.listen('app-closing', () => {
     state.intentionalDisconnect = true;
+    stopScreenShare({ notifyServer: false, silent: true });
+    stopWatchingScreen({ notifyServer: false, silent: true });
     if (state.currentChannelId) {
       sendWs({ type: 'leave-channel' });
     }

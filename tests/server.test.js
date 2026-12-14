@@ -1074,3 +1074,78 @@ test('Open Speak v2.7: alterar nick em tempo real com persistência mantendo log
   assert.equal(wRe.username, 'RicardinLogin');
   assert.equal(wRe.nickname, '[CLÃ] Ricardin');
 });
+
+test('Open Speak v2.8: compartilhamento de tela P2P sob demanda (qualidade, FPS, watch-screen e encerramento automático)', async (t) => {
+  const app = createOpenSpeakServer({
+    port: 0,
+    host: '127.0.0.1',
+    adminToken: 'screen-admin',
+    usersFilePath: null
+  });
+  const { port, url } = await app.start();
+  const wsUrl = `ws://127.0.0.1:${port}/ws`;
+  t.after(async () => app.close());
+
+  const streamerReg = await registerUser(url, { username: 'StreamerP2P', password: '1234' });
+  const viewerReg = await registerUser(url, { username: 'ViewerP2P', password: '1234' });
+
+  const streamer = await createClient(wsUrl);
+  const viewer = await createClient(wsUrl);
+  t.after(async () => {
+    await streamer.close();
+    await viewer.close();
+  });
+
+  streamer.send({ type: 'hello', token: streamerReg.token, inviteCode: 'principal' });
+  const sw = await streamer.waitFor((m) => m.type === 'welcome');
+
+  viewer.send({ type: 'hello', token: viewerReg.token, inviteCode: 'principal' });
+  const vw = await viewer.waitFor((m) => m.type === 'welcome');
+
+  // 1. Não pode iniciar live sem estar em uma sala de voz
+  streamer.send({ type: 'screen-share-state', active: true, resolution: '720p', fps: 30, hasAudio: true });
+  const notInChErr = await streamer.waitFor((m) => m.type === 'error' && m.code === 'NOT_IN_CHANNEL');
+  assert.equal(notInChErr.code, 'NOT_IN_CHANNEL');
+
+  // 2. Ambos entram no Lobby
+  streamer.send({ type: 'join-channel', channelId: 'lobby' });
+  await streamer.waitFor((m) => m.type === 'channel-joined' && m.channelId === 'lobby');
+  viewer.send({ type: 'join-channel', channelId: 'lobby' });
+  await viewer.waitFor((m) => m.type === 'channel-joined' && m.channelId === 'lobby');
+
+  // 3. Streamer inicia live 1080p @ 60 FPS -> estado broadcasta AO VIVO
+  streamer.send({ type: 'screen-share-state', active: true, resolution: '1080p', fps: 60, hasAudio: true });
+  const stateLive = await viewer.waitFor(
+    (m) =>
+      m.type === 'state' &&
+      m.state.channels.some((c) =>
+        c.users.some((u) => u.id === sw.userId && u.screenShare?.active && u.screenShare.resolution === '1080p' && u.screenShare.fps === 60)
+      )
+  );
+  assert.ok(stateLive);
+
+  // 4. Viewer pede para assistir sob demanda (watch-screen: true) -> streamer recebe screen-watcher
+  viewer.send({ type: 'watch-screen', streamerId: sw.userId, watching: true });
+  const watcherOn = await streamer.waitFor(
+    (m) => m.type === 'screen-watcher' && m.watcherId === vw.userId && m.watching === true
+  );
+  assert.equal(watcherOn.watching, true);
+
+  // 5. Streamer altera qualidade ao vivo para 480p @ 15 FPS
+  streamer.send({ type: 'screen-share-state', active: true, resolution: '480p', fps: 15, hasAudio: true });
+  const stateDowngraded = await viewer.waitFor(
+    (m) =>
+      m.type === 'state' &&
+      m.state.channels.some((c) =>
+        c.users.some((u) => u.id === sw.userId && u.screenShare?.resolution === '480p' && u.screenShare?.fps === 15)
+      )
+  );
+  assert.ok(stateDowngraded);
+
+  // 6. Streamer sai da sala -> viewer recebe screen-share-stopped automaticamente!
+  streamer.send({ type: 'leave-channel' });
+  const stoppedEvt = await viewer.waitFor(
+    (m) => m.type === 'screen-share-stopped' && m.userId === sw.userId
+  );
+  assert.equal(stoppedEvt.userId, sw.userId);
+});

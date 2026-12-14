@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Open Speak — Voz Superleve para Jogos</title>
   <link rel="icon" type="image/png" href="/assets/favicon.png" />
-  <link rel="stylesheet" href="/styles.css?v=25" />
+  <link rel="stylesheet" href="/styles.css?v=26" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -143,6 +143,15 @@
               <span>Áudio</span>
             </button>
 
+            <button id="btn-screen-share" class="icon-btn" title="Compartilhar tela (P2P leve sob demanda)" aria-pressed="false" disabled>
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="2" y="3" width="20" height="14" rx="2" ry="2" />
+                <line x1="8" y1="21" x2="16" y2="21" />
+                <line x1="12" y1="17" x2="12" y2="21" />
+              </svg>
+              <span id="btn-screen-share-label">Tela</span>
+            </button>
+
             <button id="btn-settings" class="icon-btn" title="Configurações gerais (Áudio, Atalhos e Telemetria)">
               <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <circle cx="12" cy="12" r="3" />
@@ -172,6 +181,33 @@
           </div>
           <div class="chat-header-actions">
             <span id="active-channel-peers" class="mono-badge">0 na sala</span>
+          </div>
+        </div>
+
+        <!-- Barra de Transmissões ao Vivo na sala (só aparece quando alguém está AO VIVO) -->
+        <div id="live-streams-bar" class="live-streams-bar hidden"></div>
+
+        <!-- Palco de Vídeo da Live (oculto = 0% GPU/RAM quando não está transmitindo/assistindo) -->
+        <div id="screen-stage" class="screen-stage hidden">
+          <div class="screen-stage-header">
+            <div class="row-gap" style="min-width: 0;">
+              <span class="live-pill">AO VIVO</span>
+              <strong id="screen-stage-title" class="screen-stage-title">Transmissão</strong>
+              <span id="screen-stage-meta" class="mono-badge">720p • 30 FPS</span>
+              <span id="screen-stage-viewers" class="mono-badge hidden">0 assistindo</span>
+            </div>
+            <div class="row-gap">
+              <div id="screen-vol-wrap" class="screen-vol-wrap hidden" title="Volume do áudio da transmissão">
+                <span style="font-size: 12px;">🔊</span>
+                <input id="slider-screen-vol" type="range" min="0" max="100" value="80" aria-label="Volume da live" />
+              </div>
+              <button type="button" id="btn-screen-quality" class="btn-secondary btn-sm hidden" title="Alterar qualidade e FPS sem derrubar a live">Qualidade</button>
+              <button type="button" id="btn-screen-fullscreen" class="btn-secondary btn-sm" title="Tela cheia">⛶</button>
+              <button type="button" id="btn-screen-close" class="btn-danger-sm">Parar</button>
+            </div>
+          </div>
+          <div class="screen-video-wrap">
+            <video id="screen-video" class="screen-video" autoplay playsinline></video>
           </div>
         </div>
 
@@ -217,7 +253,7 @@
         <span id="telemetry-cpu" class="telemetry-item" title="Uso de CPU do sistema">CPU: --%</span>
         <span id="telemetry-ram" class="telemetry-item" title="Uso de Memória RAM">RAM: --</span>
       </div>
-      <span class="telemetry-brand">Open Speak v2.7.0</span>
+      <span class="telemetry-brand">Open Speak v2.8.0</span>
     </footer>
   </div>
 
@@ -834,7 +870,7 @@
           </div>
           <div class="row-between">
             <span class="muted-text">Versão</span>
-            <span class="mono-badge">v2.7.0</span>
+            <span class="mono-badge">v2.8.0</span>
           </div>
         </div>
 
@@ -992,12 +1028,80 @@
     </div>
   </div>
 
+  <!-- Modal: Compartilhar Tela (Qualidade e FPS) -->
+  <div id="modal-screen-share" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="screen-share-modal-title">Compartilhar Tela (Live)</h3>
+        <button class="btn-close" data-close-modal="modal-screen-share" aria-label="Fechar">&times;</button>
+      </div>
+      <form id="form-screen-share" class="form-stack">
+        <p class="hint-text">
+          Transmissão <strong>P2P direta sob demanda</strong>: zero peso no PC quando desligada e só envia vídeo para quem clicar em <strong>Assistir</strong> na sala (não sobrecarrega o servidor).
+        </p>
+
+        <div class="field">
+          <span>Resolução</span>
+          <div id="screen-res-group" class="segmented-grid">
+            <button type="button" class="seg-btn" data-screen-res="480p">
+              <strong>480p</strong>
+              <small>Ultra leve</small>
+            </button>
+            <button type="button" class="seg-btn active" data-screen-res="720p">
+              <strong>720p HD</strong>
+              <small>Recomendado</small>
+            </button>
+            <button type="button" class="seg-btn" data-screen-res="1080p">
+              <strong>1080p FHD</strong>
+              <small>Alta definição</small>
+            </button>
+          </div>
+        </div>
+
+        <div class="field">
+          <span>Taxa de quadros (FPS)</span>
+          <div id="screen-fps-group" class="segmented-grid">
+            <button type="button" class="seg-btn" data-screen-fps="15">
+              <strong>15 FPS</strong>
+              <small>Texto / Leve</small>
+            </button>
+            <button type="button" class="seg-btn active" data-screen-fps="30">
+              <strong>30 FPS</strong>
+              <small>Padrão</small>
+            </button>
+            <button type="button" class="seg-btn" data-screen-fps="60">
+              <strong>60 FPS</strong>
+              <small>Jogos fluidos</small>
+            </button>
+          </div>
+        </div>
+
+        <label id="screen-audio-field" class="checkbox-row">
+          <input id="check-screen-audio" type="checkbox" checked />
+          <span>Compartilhar áudio da tela / jogo (quando disponível)</span>
+        </label>
+
+        <div class="panel-box">
+          <div class="row-between">
+            <span class="muted-text" style="font-size: 12px;">Estimativa por espectador</span>
+            <span id="screen-quality-hint" class="mono-badge">~2.2 Mbps • P2P direto</span>
+          </div>
+        </div>
+
+        <div class="modal-actions">
+          <button type="button" class="btn-secondary" data-close-modal="modal-screen-share">Cancelar</button>
+          <button type="submit" id="btn-start-screen-submit" class="btn-primary">Escolher tela e iniciar</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- Menu de Contexto (Botão Direito) -->
   <div id="context-menu" class="context-menu hidden" role="menu"></div>
 
   <!-- Toast de Notificação -->
   <div id="toast" class="toast hidden" role="status"></div>
 
-  <script type="module" src="/js/app.js?v=25"></script>
+  <script type="module" src="/js/app.js?v=26"></script>
 </body>
 </html>

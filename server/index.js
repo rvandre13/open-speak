@@ -1205,6 +1205,13 @@ export function createOpenSpeakServer(overrides = {}) {
           if (!result.alreadyInChannel) {
             const joiningUser = roomManager.getUser(userId);
             if (result.previousChannelId) {
+              if (result.hadScreenShare) {
+                broadcastChannel(
+                  result.previousChannelId,
+                  { type: 'screen-share-stopped', userId, channelId: result.previousChannelId },
+                  userId
+                );
+              }
               broadcastChannel(
                 result.previousChannelId,
                 { type: 'peer-left', channelId: result.previousChannelId, userId, nickname: joiningUser?.nickname || '' },
@@ -1243,6 +1250,13 @@ export function createOpenSpeakServer(overrides = {}) {
           const res = roomManager.leaveChannel(userId);
           if (!res.ok) return;
           if (res.previousChannelId) {
+            if (res.hadScreenShare) {
+              broadcastChannel(
+                res.previousChannelId,
+                { type: 'screen-share-stopped', userId, channelId: res.previousChannelId },
+                userId
+              );
+            }
             broadcastChannel(
               res.previousChannelId,
               { type: 'peer-left', channelId: res.previousChannelId, userId, nickname: actor?.nickname || '' },
@@ -1393,6 +1407,72 @@ export function createOpenSpeakServer(overrides = {}) {
               type: 'signal',
               fromId: userId,
               data: msg.data
+            });
+          }
+          break;
+        }
+
+        case 'screen-share-state': {
+          const prev = roomManager.getUser(userId);
+          if (!prev) return;
+          const wantActive = Boolean(msg.active);
+          if (wantActive && !prev.channelId) {
+            sendJson(ws, {
+              type: 'error',
+              code: 'NOT_IN_CHANNEL',
+              message: 'Entre em uma sala de voz antes de transmitir a tela.'
+            });
+            return;
+          }
+          const updated = roomManager.setUserScreenShare(
+            userId,
+            wantActive
+              ? {
+                  active: true,
+                  resolution: msg.resolution,
+                  fps: msg.fps,
+                  hasAudio: Boolean(msg.hasAudio)
+                }
+              : null
+          );
+          if (!updated) return;
+
+          const voiceSid = updated.voiceServerId || updated.serverId || DEFAULT_SERVER_ID;
+          broadcastState(voiceSid);
+          if (updated.serverId && updated.serverId !== voiceSid) {
+            broadcastState(updated.serverId);
+          }
+          if (!wantActive && prev.screenShare?.active && prev.channelId) {
+            broadcastChannel(
+              prev.channelId,
+              { type: 'screen-share-stopped', userId, channelId: prev.channelId },
+              userId
+            );
+          }
+          break;
+        }
+
+        case 'watch-screen': {
+          const streamerId = typeof msg.streamerId === 'string' ? msg.streamerId.trim() : '';
+          if (!streamerId || streamerId === userId) return;
+          if (!roomManager.areUsersInSameChannel(userId, streamerId)) return;
+          const watching = Boolean(msg.watching);
+          const streamer = roomManager.getUser(streamerId);
+          if (!streamer) return;
+          if (watching && !streamer.screenShare?.active) {
+            sendJson(ws, {
+              type: 'screen-share-stopped',
+              userId: streamerId,
+              channelId: streamer.channelId
+            });
+            return;
+          }
+          const streamerWs = socketsByUserId.get(streamerId);
+          if (streamerWs) {
+            sendJson(streamerWs, {
+              type: 'screen-watcher',
+              watcherId: userId,
+              watching
             });
           }
           break;
@@ -2450,6 +2530,13 @@ export function createOpenSpeakServer(overrides = {}) {
           console.log(`[-] ${removed.user.nickname} desconectou (code=${code})`);
         }
         if (removed.previousChannelId) {
+          if (removed.hadScreenShare) {
+            broadcastChannel(removed.previousChannelId, {
+              type: 'screen-share-stopped',
+              userId,
+              channelId: removed.previousChannelId
+            });
+          }
           broadcastChannel(removed.previousChannelId, {
             type: 'peer-left',
             channelId: removed.previousChannelId,

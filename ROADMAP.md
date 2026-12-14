@@ -9,6 +9,10 @@
 
 ---
 
+## Concluído (`v2.8.0`)
+- [x] **Compartilhamento de Tela (Live P2P sob demanda — 0% de peso quando desligado):** botão **`Tela`** no dock de voz com seletor de **Resolução** (`480p`, `720p HD`, `1080p FHD`), **FPS** (`15`, `30`, `60 FPS`), opção de **áudio da tela/jogo** e ajuste de qualidade/FPS ao vivo sem derrubar a live.
+- [x] **Economia total de CPU/GPU/Servidor:** transmissão P2P direta apenas para quem clicar em **`Assistir`** (badge **`AO VIVO`** na árvore de canais e barra superior), com **zero tráfego de vídeo no servidor Render**, controle de volume independente da live, modo tela cheia (`⛶`) e liberação imediata de memória/GPU ao parar ou fechar.
+
 ## Concluído (`v2.7.0`)
 - [x] **Função de Alterar Nick (nome de exibição):** novo campo **"Alterar meu nick"** dentro de **Minha Conta** (e atalho rápido `✎` ao lado do seu nome no dock de voz). Permite escolher qualquer nick (2–24 caracteres, incluindo tags de clã como `[CLÃ] Nome`), atualiza em tempo real para todos no servidor/salas/chat, persiste no PostgreSQL/JSON e mantém o login da conta intacto (com botão **"Usar login"** para resetar e exibição `(@login)` para admins).
 
