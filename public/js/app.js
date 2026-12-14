@@ -318,6 +318,7 @@ const el = {
 
   selfSpeakingDot: document.getElementById('self-speaking-dot'),
   selfNickname: document.getElementById('self-nickname'),
+  btnEditNickDock: document.getElementById('btn-edit-nick-dock'),
   voiceModeLabel: document.getElementById('voice-mode-label'),
   dockMicFill: document.getElementById('dock-mic-fill'),
   sliderMasterVol: document.getElementById('slider-master-vol'),
@@ -479,10 +480,15 @@ const el = {
   modalProfile: document.getElementById('modal-profile'),
   profileAvatar: document.getElementById('profile-avatar'),
   profileUsername: document.getElementById('profile-username'),
+  profileLoginHandle: document.getElementById('profile-login-handle'),
   profileRoleBadge: document.getElementById('profile-role-badge'),
   profileCreatedAt: document.getElementById('profile-created-at'),
   profileServer: document.getElementById('profile-server'),
   profileChannel: document.getElementById('profile-channel'),
+  formChangeNickname: document.getElementById('form-change-nickname'),
+  inputNewNickname: document.getElementById('input-new-nickname'),
+  changeNickError: document.getElementById('change-nick-error'),
+  btnResetNickname: document.getElementById('btn-reset-nickname'),
   formChangePassword: document.getElementById('form-change-password'),
   inputCurrentPass: document.getElementById('input-current-pass'),
   inputNewPass: document.getElementById('input-new-pass'),
@@ -548,6 +554,7 @@ const state = {
   authMode: 'login', // 'login' | 'register'
   authToken: '',
   username: '',
+  nickname: '',
   createdAt: null,
   storageType: 'json',
   serverOrigin: '',
@@ -951,9 +958,10 @@ function syncAdminButton() {
   }
 
   if (state.connected && state.username) {
+    const displayNick = state.nickname || state.username;
     el.btnAccount.classList.remove('hidden');
-    el.accountAvatar.textContent = state.username.charAt(0).toUpperCase();
-    el.accountLabel.textContent = state.username;
+    el.accountAvatar.textContent = displayNick.charAt(0).toUpperCase();
+    el.accountLabel.textContent = displayNick;
   } else {
     el.btnAccount.classList.add('hidden');
   }
@@ -980,9 +988,24 @@ function updateStorageBadge(storageType) {
 }
 
 function populateProfileModal() {
-  const name = state.username || 'Usuário';
-  el.profileAvatar.textContent = name.charAt(0).toUpperCase();
-  el.profileUsername.textContent = name;
+  const loginName = state.username || 'Usuário';
+  const displayNick = state.nickname || loginName;
+  el.profileAvatar.textContent = displayNick.charAt(0).toUpperCase();
+  el.profileUsername.textContent = displayNick;
+  const nickDiffers = Boolean(state.username && displayNick.toLowerCase() !== state.username.toLowerCase());
+  if (el.profileLoginHandle) {
+    el.profileLoginHandle.textContent = `Login: @${loginName}`;
+    el.profileLoginHandle.classList.toggle('hidden', !nickDiffers);
+  }
+  if (el.inputNewNickname) {
+    el.inputNewNickname.value = displayNick;
+  }
+  if (el.changeNickError) {
+    el.changeNickError.classList.add('hidden');
+  }
+  if (el.btnResetNickname) {
+    el.btnResetNickname.classList.toggle('hidden', !nickDiffers);
+  }
 
   if (state.role === 'admin') {
     el.profileRoleBadge.textContent = 'ADMIN';
@@ -1541,6 +1564,7 @@ function connectWebSocket() {
         state.connected = true;
         state.userId = msg.userId;
         state.username = msg.username || state.username;
+        state.nickname = msg.nickname || state.username;
         state.role = msg.role || 'user';
         state.roleName = msg.roleName || (state.role === 'admin' ? 'Admin' : state.role === 'mod' ? 'Moderador' : 'Usuário');
         state.roleColor = msg.roleColor || '';
@@ -1573,12 +1597,12 @@ function connectWebSocket() {
           } else {
             delete prefs.lastServerByOrigin[state.serverOrigin];
           }
-          prefs.nickname = state.username;
+          prefs.nickname = state.nickname || state.username;
           savePrefs(prefs);
         }
 
         el.serverName.textContent = msg.serverName || 'Nenhum grupo ainda';
-        el.selfNickname.textContent = state.username;
+        el.selfNickname.textContent = state.nickname || state.username;
         setConnectionUi('online', 'Conectado');
         syncAdminButton();
         syncActiveServerInviteUi();
@@ -1731,17 +1755,18 @@ function connectWebSocket() {
 
         const ch = findChannelById(msg.channelId);
         const chName = msg.channelName || (ch ? ch.name : msg.channelId);
+        const selfDisplay = state.nickname || state.username;
         if (msg.afkAutoMoved) {
           appendSystemMessage(`Você foi movido automaticamente para a sala #${chName} por inatividade.`);
           openAfkMovedModal(msg.afkMinutes || state.activeServer?.afkTimeoutMinutes || 10);
-          audio.notify('afk-moved', { nickname: state.username, channelName: chName });
+          audio.notify('afk-moved', { nickname: selfDisplay, channelName: chName });
         } else if (msg.movedBy) {
           appendSystemMessage(`Você foi movido para #${chName} por ${msg.movedBy}.`);
           showToast(`Movido para #${chName} por ${msg.movedBy}`);
-          audio.notify('moved', { nickname: state.username, channelName: chName });
+          audio.notify('moved', { nickname: selfDisplay, channelName: chName });
         } else {
           appendSystemMessage(`Você entrou em #${chName}.`);
-          audio.notify('self-join', { nickname: state.username, channelName: chName });
+          audio.notify('self-join', { nickname: selfDisplay, channelName: chName });
           if (msg.channelAfk) {
             appendSystemMessage('Sala AFK: seu microfone e áudio ficam bloqueados enquanto você estiver aqui.');
             showToast('Sala AFK: microfone e áudio bloqueados aqui.');
@@ -1860,6 +1885,20 @@ function connectWebSocket() {
         break;
       }
 
+      case 'nickname-changed': {
+        const nextNick = msg.nickname || state.username;
+        state.nickname = nextNick;
+        prefs.nickname = nextNick;
+        savePrefs(prefs);
+        el.selfNickname.textContent = nextNick;
+        syncAdminButton();
+        if (!el.modalProfile.classList.contains('hidden')) {
+          populateProfileModal();
+        }
+        showToast(`Nick alterado para "${nextNick}"!`);
+        break;
+      }
+
       case 'password-changed': {
         el.inputCurrentPass.value = '';
         el.inputNewPass.value = '';
@@ -1967,6 +2006,12 @@ function connectWebSocket() {
         } else if (msg.code === 'WRONG_CURRENT_PASSWORD') {
           el.changePassError.textContent = msg.message || 'Senha atual incorreta.';
           el.changePassError.classList.remove('hidden');
+        } else if (msg.code === 'INVALID_NICKNAME') {
+          if (el.changeNickError) {
+            el.changeNickError.textContent = msg.message || 'Nick inválido.';
+            el.changeNickError.classList.remove('hidden');
+          }
+          showToast(msg.message || 'Nick inválido.', true);
         } else if (msg.code === 'AUTH_REQUIRED') {
           state.intentionalDisconnect = true;
           state.authToken = '';
@@ -3239,7 +3284,11 @@ function renderAccountsList() {
   el.accountsList.replaceChildren();
   const query = (state.accountSearch || '').trim().toLowerCase();
   const filtered = query
-    ? state.accounts.filter((a) => a.username.toLowerCase().includes(query))
+    ? state.accounts.filter(
+        (a) =>
+          a.username.toLowerCase().includes(query) ||
+          String(a.nickname || '').toLowerCase().includes(query)
+      )
     : state.accounts;
 
   if (!filtered.length) {
@@ -3274,9 +3323,18 @@ function renderAccountsList() {
     statusDot.className = `speaking-dot ${isOnline ? 'speaking' : ''}`;
     statusDot.title = isOnline ? 'Online agora' : 'Offline';
 
+    const displayAccNick = acc.nickname || acc.username;
     const nameEl = document.createElement('strong');
-    nameEl.textContent = acc.username;
+    nameEl.textContent = displayAccNick;
     titleLine.append(statusDot, nameEl);
+
+    if (displayAccNick.toLowerCase() !== acc.username.toLowerCase()) {
+      const loginTag = document.createElement('span');
+      loginTag.className = 'muted-text';
+      loginTag.style.fontSize = '11px';
+      loginTag.textContent = `(@${acc.username})`;
+      titleLine.appendChild(loginTag);
+    }
 
     const accRoleBadge = createRoleBadgeEl(acc.role, acc.roleName, acc.roleColor);
     if (accRoleBadge) {
@@ -4188,9 +4246,10 @@ el.inputServerDbSearch?.addEventListener('input', () => {
 
 el.inputServerUrl.addEventListener('change', refreshSavedSessionBanner);
 
-async function enterWithSession(origin, token, username, role) {
+async function enterWithSession(origin, token, username, role, nickname = '') {
+  const displayNick = nickname || username;
   prefs.serverUrl = origin;
-  prefs.nickname = username;
+  prefs.nickname = displayNick;
   prefs.sessionsByServer[origin] = { token, username, role };
   savePrefs(prefs);
 
@@ -4198,8 +4257,9 @@ async function enterWithSession(origin, token, username, role) {
   audio.setNotificationConfig({ serverOrigin: origin });
   state.authToken = token;
   state.username = username;
+  state.nickname = displayNick;
   state.role = role || 'user';
-  el.selfNickname.textContent = username;
+  el.selfNickname.textContent = displayNick;
   closeModal('modal-connect');
 
   await audio.ensureContext();
@@ -4290,7 +4350,7 @@ el.formConnect.addEventListener('submit', async (e) => {
     }
     el.inputPassword.value = '';
     el.inputRegisterAdminToken.value = '';
-    await enterWithSession(origin, data.token, data.user.username, data.user.role);
+    await enterWithSession(origin, data.token, data.user.username, data.user.role, data.user.nickname);
   } catch {
     el.authError.textContent = 'Não foi possível conectar ao servidor informado.';
     el.authError.classList.remove('hidden');
@@ -4379,6 +4439,46 @@ el.btnAccount.addEventListener('click', () => {
   openModal('modal-profile');
 });
 
+el.btnEditNickDock?.addEventListener('click', () => {
+  if (!state.connected) {
+    refreshSavedSessionBanner();
+    openModal('modal-connect');
+    return;
+  }
+  populateProfileModal();
+  openModal('modal-profile');
+  setTimeout(() => {
+    el.inputNewNickname?.focus();
+    el.inputNewNickname?.select();
+  }, 40);
+});
+
+el.formChangeNickname?.addEventListener('submit', (e) => {
+  e.preventDefault();
+  el.changeNickError?.classList.add('hidden');
+  const nextNick = (el.inputNewNickname?.value || '').trim();
+  if (nextNick.length < 2 || nextNick.length > 24) {
+    if (el.changeNickError) {
+      el.changeNickError.textContent = 'O nick deve ter entre 2 e 24 caracteres.';
+      el.changeNickError.classList.remove('hidden');
+    }
+    return;
+  }
+  sendWs({
+    type: 'change-nickname',
+    nickname: nextNick
+  });
+});
+
+el.btnResetNickname?.addEventListener('click', () => {
+  if (!state.username) return;
+  el.changeNickError?.classList.add('hidden');
+  sendWs({
+    type: 'change-nickname',
+    nickname: state.username
+  });
+});
+
 el.formChangePassword.addEventListener('submit', (e) => {
   e.preventDefault();
   el.changePassError.classList.add('hidden');
@@ -4433,6 +4533,7 @@ el.btnLogout.addEventListener('click', () => {
   }
   state.authToken = '';
   state.username = '';
+  state.nickname = '';
   state.role = 'user';
   state.intentionalDisconnect = true;
   audio.playCue('leave');
@@ -5542,7 +5643,7 @@ async function tryAutoLogin(explicitOrigin = null) {
     if (res && res.ok) {
       const data = await res.json().catch(() => ({}));
       if (data.ok && data.user) {
-        await enterWithSession(origin, savedSession.token, data.user.username, data.user.role);
+        await enterWithSession(origin, savedSession.token, data.user.username, data.user.role, data.user.nickname);
         return;
       }
     }
@@ -5562,7 +5663,7 @@ async function tryAutoLogin(explicitOrigin = null) {
     if (res && res.ok) {
       const data = await res.json().catch(() => ({}));
       if (data.ok && data.token && data.user) {
-        await enterWithSession(origin, data.token, data.user.username, data.user.role);
+        await enterWithSession(origin, data.token, data.user.username, data.user.role, data.user.nickname);
         return;
       }
     }

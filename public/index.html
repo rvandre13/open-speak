@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Open Speak — Voz Superleve para Jogos</title>
   <link rel="icon" type="image/png" href="/assets/favicon.png" />
-  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/styles.css?v=25" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -90,7 +90,10 @@
             <div class="voice-identity">
               <span id="self-speaking-dot" class="speaking-dot"></span>
               <div class="voice-identity-text">
-                <strong id="self-nickname">Visitante</strong>
+                <div class="self-nick-row">
+                  <strong id="self-nickname">Visitante</strong>
+                  <button type="button" id="btn-edit-nick-dock" class="btn-edit-nick" title="Alterar meu nick" aria-label="Alterar meu nick">✎</button>
+                </div>
                 <span id="voice-mode-label" class="muted-text">VAD ativo</span>
               </div>
             </div>
@@ -214,7 +217,7 @@
         <span id="telemetry-cpu" class="telemetry-item" title="Uso de CPU do sistema">CPU: --%</span>
         <span id="telemetry-ram" class="telemetry-item" title="Uso de Memória RAM">RAM: --</span>
       </div>
-      <span class="telemetry-brand">Open Speak v2.6.0</span>
+      <span class="telemetry-brand">Open Speak v2.7.0</span>
     </footer>
   </div>
 
@@ -815,6 +818,7 @@
               <strong id="profile-username">Usuário</strong>
               <span id="profile-role-badge" class="mono-badge">Usuário</span>
             </div>
+            <span id="profile-login-handle" class="muted-text hidden">Login: @usuario</span>
             <span id="profile-created-at" class="muted-text">Membro</span>
           </div>
         </div>
@@ -830,9 +834,22 @@
           </div>
           <div class="row-between">
             <span class="muted-text">Versão</span>
-            <span class="mono-badge">v2.6.0</span>
+            <span class="mono-badge">v2.7.0</span>
           </div>
         </div>
+
+        <form id="form-change-nickname" class="panel-box form-stack">
+          <strong style="font-size: 12.5px;">Alterar meu nick</strong>
+          <div class="nick-edit-grid">
+            <input id="input-new-nickname" type="text" minlength="2" maxlength="24" placeholder="Seu nick de exibição (2–24 caracteres)" required />
+            <button type="submit" class="btn-primary btn-sm">Salvar nick</button>
+          </div>
+          <p id="change-nick-error" class="error-text hidden"></p>
+          <div class="row-between">
+            <span class="hint-text">Seu login de acesso continua o mesmo; o nick aparece nas salas e no chat.</span>
+            <button type="button" id="btn-reset-nickname" class="btn-ghost btn-sm hidden">Usar login</button>
+          </div>
+        </form>
 
         <form id="form-change-password" class="panel-box form-stack">
           <strong style="font-size: 12.5px;">Alterar minha senha</strong>
@@ -981,6 +998,6 @@
   <!-- Toast de Notificação -->
   <div id="toast" class="toast hidden" role="status"></div>
 
-  <script type="module" src="/js/app.js?v=24"></script>
+  <script type="module" src="/js/app.js?v=25"></script>
 </body>
 </html>

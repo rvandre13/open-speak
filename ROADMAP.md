@@ -1,12 +1,16 @@
 # Roadmap — Open Speak
 
 ## Próximas Melhorias (Fila)
+- [ ] **Servidores com senha de acesso:** opção nas configurações do servidor para definir/alterar uma senha obrigatória ao entrar por qualquer link de convite ou sala do servidor — exceto para o **Admin do aplicativo** (bypass automático). Após validar a senha na primeira entrada, o usuário não precisa digitá-la novamente nas próximas conexões, a menos que a senha do servidor seja alterada.
 - [ ] **Atalhos globais de Trocar de Sala** dentro de jogos em tela cheia.
 - [ ] **Overlay minimalista in-game:** janelinha transparente opcional no canto da tela mostrando quem está falando.
 - [ ] **Qualidade Opus selecionável por sala** (`24` / `40` / `64 kbps`) + indicador de perda de pacotes (`%`).
 - [ ] **Whisper (Sussurrar entre canais):** falar rapidamente com líderes de outra sala sem trocar de canal.
 
 ---
+
+## Concluído (`v2.7.0`)
+- [x] **Função de Alterar Nick (nome de exibição):** novo campo **"Alterar meu nick"** dentro de **Minha Conta** (e atalho rápido `✎` ao lado do seu nome no dock de voz). Permite escolher qualquer nick (2–24 caracteres, incluindo tags de clã como `[CLÃ] Nome`), atualiza em tempo real para todos no servidor/salas/chat, persiste no PostgreSQL/JSON e mantém o login da conta intacto (com botão **"Usar login"** para resetar e exibição `(@login)` para admins).
 
 ## Concluído (`v2.6.0`)
 - [x] **Botão `X` fecha o app por completo + Minimizar (`_`) envia para os ícones ocultos (bandeja):** clicar no `X` desconecta imediatamente da sala e encerra o aplicativo; clicar em minimizar oculta a janela na bandeja mantendo a call ativa normalmente.

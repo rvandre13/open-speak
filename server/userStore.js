@@ -103,6 +103,21 @@ function validateUsernameAndPassword(username, password) {
   return { ok: true, cleanName, key: cleanName.toLowerCase() };
 }
 
+function validateNickname(rawNickname) {
+  const cleanNick = normalizeUsername(rawNickname);
+  if (cleanNick.length < 2 || cleanNick.length > 24) {
+    return { ok: false, code: 'INVALID_NICKNAME', error: 'O nick deve ter entre 2 e 24 caracteres.' };
+  }
+  if (!/^[a-zA-Z0-9À-ÿ._ \[\]|~-]+$/.test(cleanNick)) {
+    return {
+      ok: false,
+      code: 'INVALID_NICKNAME',
+      error: 'Use apenas letras, números, espaço ou ".", "_", "-", "[", "]", "|", "~".'
+    };
+  }
+  return { ok: true, cleanNick };
+}
+
 export class UserStore {
   constructor({
     databaseUrl = '',
@@ -153,6 +168,7 @@ export class UserStore {
         CREATE TABLE IF NOT EXISTS openspeak_users (
           username_lower TEXT PRIMARY KEY,
           username TEXT NOT NULL,
+          nickname TEXT,
           password_hash TEXT NOT NULL,
           role TEXT NOT NULL DEFAULT 'user',
           permissions TEXT,
@@ -162,6 +178,9 @@ export class UserStore {
 
       await this.pool.query(`
         ALTER TABLE openspeak_users ADD COLUMN IF NOT EXISTS permissions TEXT;
+      `);
+      await this.pool.query(`
+        ALTER TABLE openspeak_users ADD COLUMN IF NOT EXISTS nickname TEXT;
       `);
 
       await this.pool.query(`
@@ -269,7 +288,7 @@ export class UserStore {
       `);
 
       const usersRes = await this.pool.query(
-        'SELECT username_lower, username, password_hash, role, permissions, created_at FROM openspeak_users'
+        'SELECT username_lower, username, nickname, password_hash, role, permissions, created_at FROM openspeak_users'
       );
       for (const row of usersRes.rows) {
         let parsedPerms = null;
@@ -279,8 +298,10 @@ export class UserStore {
           } catch {}
         }
         const role = VALID_ROLES.has(row.role) ? row.role : 'user';
+        const cleanNick = row.nickname ? normalizeUsername(String(row.nickname)).slice(0, 24) : '';
         this.accounts.set(row.username_lower, {
           username: row.username,
+          nickname: cleanNick || row.username,
           passwordHash: row.password_hash,
           role,
           permissions: role === 'mod' ? sanitizeModPermissions(parsedPerms) : null,
@@ -395,6 +416,7 @@ export class UserStore {
       if (key && !this.accounts.has(key)) {
         const acc = {
           username: clean.slice(0, 24),
+          nickname: clean.slice(0, 24),
           passwordHash: hashPassword(String(this.bootstrapAdmin.password)),
           role: 'admin',
           permissions: null,
@@ -759,8 +781,10 @@ export class UserStore {
         if (!item?.username || !item?.passwordHash) continue;
         const key = String(item.username).toLowerCase();
         const role = VALID_ROLES.has(item.role) ? item.role : 'user';
+        const cleanNick = item.nickname ? normalizeUsername(String(item.nickname)).slice(0, 24) : '';
         this.accounts.set(key, {
           username: String(item.username),
+          nickname: cleanNick || String(item.username),
           passwordHash: String(item.passwordHash),
           role,
           permissions: role === 'mod' ? sanitizeModPermissions(item.permissions) : null,
@@ -941,13 +965,14 @@ export class UserStore {
 
   async persistAccount(key, acc) {
     const permsJson = acc.role === 'mod' ? JSON.stringify(sanitizeModPermissions(acc.permissions)) : null;
+    const nickVal = (acc.nickname && String(acc.nickname).trim()) || acc.username;
     if (this.pool) {
       await this.pool.query(
-        `INSERT INTO openspeak_users (username_lower, username, password_hash, role, permissions, created_at)
-         VALUES ($1, $2, $3, $4, $5, $6)
+        `INSERT INTO openspeak_users (username_lower, username, nickname, password_hash, role, permissions, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
          ON CONFLICT (username_lower)
-         DO UPDATE SET username = EXCLUDED.username, password_hash = EXCLUDED.password_hash, role = EXCLUDED.role, permissions = EXCLUDED.permissions`,
-        [key, acc.username, acc.passwordHash, acc.role, permsJson, acc.createdAt]
+         DO UPDATE SET username = EXCLUDED.username, nickname = EXCLUDED.nickname, password_hash = EXCLUDED.password_hash, role = EXCLUDED.role, permissions = EXCLUDED.permissions`,
+        [key, acc.username, nickVal, acc.passwordHash, acc.role, permsJson, acc.createdAt]
       );
     } else {
       this.saveJson();
@@ -1048,6 +1073,7 @@ export class UserStore {
 
     const account = {
       username: check.cleanName,
+      nickname: check.cleanName,
       passwordHash: hashPassword(password),
       role: validAdminToken ? 'admin' : 'user',
       permissions: null,
@@ -1083,6 +1109,7 @@ export class UserStore {
 
     const account = {
       username: check.cleanName,
+      nickname: check.cleanName,
       passwordHash: hashPassword(password),
       role,
       permissions: role === 'mod' ? sanitizeModPermissions() : null,
@@ -1349,6 +1376,7 @@ export class UserStore {
     const details = this.resolveMemberRoleDetails(serverId, mem);
     return {
       username: acc.username,
+      nickname: acc.nickname || acc.username,
       role: details.role,
       roleName: details.roleName,
       roleColor: details.roleColor,
@@ -1399,6 +1427,7 @@ export class UserStore {
       const details = this.resolveMemberRoleDetails(serverId, mem);
       list.push({
         username: acc.username,
+        nickname: acc.nickname || acc.username,
         role: details.role,
         roleName: details.roleName,
         roleColor: details.roleColor,
@@ -1568,6 +1597,19 @@ export class UserStore {
       });
   }
 
+  async updateNickname(username, rawNickname) {
+    const check = validateNickname(rawNickname);
+    if (!check.ok) return check;
+    const key = String(username || '').toLowerCase();
+    const acc = this.accounts.get(key);
+    if (!acc) {
+      return { ok: false, code: 'ACCOUNT_NOT_FOUND', error: 'Conta não encontrada.' };
+    }
+    acc.nickname = check.cleanNick;
+    await this.persistAccount(key, acc);
+    return { ok: true, account: this.serializeAccount(acc) };
+  }
+
   async resetPassword(username, newPassword) {
     if (typeof newPassword !== 'string' || newPassword.length < 4 || newPassword.length > 64) {
       return { ok: false, code: 'INVALID_PASSWORD', error: 'A nova senha deve ter pelo menos 4 caracteres.' };
@@ -1655,11 +1697,13 @@ export class UserStore {
 
   serializeAccount(account) {
     const key = String(account.username || '').toLowerCase();
+    const nick = account.nickname || account.username;
     const mainMem = this.memberships.get(DEFAULT_SERVER_ID)?.get(key);
     if (mainMem) {
       const details = this.resolveMemberRoleDetails(DEFAULT_SERVER_ID, mainMem);
       return {
         username: account.username,
+        nickname: nick,
         role: details.role,
         roleName: details.roleName,
         roleColor: details.roleColor,
@@ -1669,6 +1713,7 @@ export class UserStore {
     }
     return {
       username: account.username,
+      nickname: nick,
       role: account.role,
       roleName: account.role === 'admin' ? 'Admin' : account.role === 'mod' ? 'Moderador' : 'Usuário',
       roleColor: account.role === 'admin' ? '#f59e0b' : account.role === 'mod' ? '#38bdf8' : '',

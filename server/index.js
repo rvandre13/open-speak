@@ -873,7 +873,8 @@ export function createOpenSpeakServer(overrides = {}) {
           userId = crypto.randomBytes(6).toString('hex');
           socketsByUserId.set(userId, ws);
 
-          const joined = roomManager.addUser(userId, account.username, {
+          const displayNick = account.nickname || account.username;
+          const joined = roomManager.addUser(userId, displayNick, {
             ip: clientIp,
             serverId: activeServerId,
             username: account.username,
@@ -905,6 +906,7 @@ export function createOpenSpeakServer(overrides = {}) {
             type: 'welcome',
             userId,
             username: account.username,
+            nickname: displayNick,
             role: member.role,
             roleName: member.roleName,
             roleColor: member.roleColor,
@@ -1421,6 +1423,37 @@ export function createOpenSpeakServer(overrides = {}) {
             isGlobalAdmin: true
           });
           broadcastState(sid);
+          break;
+        }
+
+        case 'change-nickname': {
+          const currentUser = roomManager.getUser(userId);
+          if (!currentUser?.username) return;
+          const res = await userStore.updateNickname(currentUser.username, msg.nickname);
+          if (!res.ok) {
+            sendJson(ws, { type: 'error', code: res.code, message: res.error });
+            return;
+          }
+          const newNick = res.account.nickname;
+          const onlineMatches = roomManager.findUsersByUsername(currentUser.username);
+          const affectedServers = new Set();
+          for (const u of onlineMatches) {
+            roomManager.updateNickname(u.id, newNick);
+            if (u.serverId) affectedServers.add(u.serverId);
+            if (u.voiceServerId) affectedServers.add(u.voiceServerId);
+            const targetWs = socketsByUserId.get(u.id);
+            if (targetWs) {
+              sendJson(targetWs, {
+                type: 'nickname-changed',
+                ok: true,
+                username: currentUser.username,
+                nickname: newNick
+              });
+            }
+          }
+          for (const sid of affectedServers) {
+            broadcastState(sid);
+          }
           break;
         }
 

@@ -982,3 +982,95 @@ test('Open Speak v2.4: navegar entre grupos sem sair da sala atual e entrar apen
   const u1Left = await u1.waitFor((m) => m.type === 'channel-left');
   assert.equal(u1Left.previousChannelId, bLobby.id);
 });
+
+test('Open Speak v2.7: alterar nick em tempo real com persistência mantendo login original', async (t) => {
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const fs = await import('node:fs');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openspeak-nick-'));
+  const usersFile = path.join(tmpDir, 'users.json');
+
+  t.after(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  const app = createOpenSpeakServer({
+    port: 0,
+    host: '127.0.0.1',
+    adminToken: 'nick-admin',
+    usersFilePath: usersFile
+  });
+  const { port, url } = await app.start();
+  const wsUrl = `ws://127.0.0.1:${port}/ws`;
+  t.after(async () => app.close());
+
+  const u1Reg = await registerUser(url, { username: 'RicardinLogin', password: '1234' });
+  const u2Reg = await registerUser(url, { username: 'ColegaNick', password: '1234' });
+  assert.equal(u1Reg.user.nickname, 'RicardinLogin');
+
+  const u1 = await createClient(wsUrl);
+  const u2 = await createClient(wsUrl);
+  t.after(async () => {
+    await u1.close();
+    await u2.close();
+  });
+
+  u1.send({ type: 'hello', token: u1Reg.token, inviteCode: 'principal' });
+  const w1 = await u1.waitFor((m) => m.type === 'welcome');
+  assert.equal(w1.username, 'RicardinLogin');
+  assert.equal(w1.nickname, 'RicardinLogin');
+
+  u2.send({ type: 'hello', token: u2Reg.token, inviteCode: 'principal' });
+  await u2.waitFor((m) => m.type === 'welcome');
+
+  u1.send({ type: 'join-channel', channelId: 'lobby' });
+  await u1.waitFor((m) => m.type === 'channel-joined' && m.channelId === 'lobby');
+  u2.send({ type: 'join-channel', channelId: 'lobby' });
+  await u2.waitFor((m) => m.type === 'channel-joined' && m.channelId === 'lobby');
+
+  // 1. Nick inválido (curto demais ou caracteres proibidos) é rejeitado
+  u1.send({ type: 'change-nickname', nickname: 'a' });
+  const errShort = await u1.waitFor((m) => m.type === 'error' && m.code === 'INVALID_NICKNAME');
+  assert.equal(errShort.code, 'INVALID_NICKNAME');
+
+  u1.send({ type: 'change-nickname', nickname: '<script>x</script>' });
+  const errChars = await u1.waitFor((m) => m.type === 'error' && m.code === 'INVALID_NICKNAME');
+  assert.equal(errChars.code, 'INVALID_NICKNAME');
+
+  // 2. Alterar nick válido atualiza em tempo real para o próprio usuário e para colegas na sala
+  u1.send({ type: 'change-nickname', nickname: '[CLÃ] Ricardin' });
+  const nickChanged = await u1.waitFor((m) => m.type === 'nickname-changed');
+  assert.equal(nickChanged.username, 'RicardinLogin');
+  assert.equal(nickChanged.nickname, '[CLÃ] Ricardin');
+
+  const peerSawNewNick = await u2.waitFor(
+    (m) =>
+      m.type === 'state' &&
+      m.state.channels.some((c) => c.users.some((u) => u.username === 'RicardinLogin' && u.nickname === '[CLÃ] Ricardin'))
+  );
+  assert.ok(peerSawNewNick);
+
+  // 3. Mensagens no chat usam o novo nick
+  u1.send({ type: 'chat', text: 'Salve galera!' });
+  const chatMsg = await u2.waitFor((m) => m.type === 'chat' && m.message.text === 'Salve galera!');
+  assert.equal(chatMsg.message.nickname, '[CLÃ] Ricardin');
+
+  // 4. Novo login continua usando o username original e mantém o nick salvo!
+  const loginRes = await fetch(`${url}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'RicardinLogin', password: '1234' })
+  });
+  const loginData = await loginRes.json();
+  assert.equal(loginData.ok, true);
+  assert.equal(loginData.user.username, 'RicardinLogin');
+  assert.equal(loginData.user.nickname, '[CLÃ] Ricardin');
+
+  // 5. Reconectar no WS carrega o nick salvo automaticamente
+  const u1Re = await createClient(wsUrl);
+  t.after(async () => u1Re.close());
+  u1Re.send({ type: 'hello', token: loginData.token });
+  const wRe = await u1Re.waitFor((m) => m.type === 'welcome');
+  assert.equal(wRe.username, 'RicardinLogin');
+  assert.equal(wRe.nickname, '[CLÃ] Ricardin');
+});
