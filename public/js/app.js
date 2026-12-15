@@ -284,6 +284,7 @@ function isSafeForGlobalShortcut(shortcutCode) {
 const el = {
   serverName: document.getElementById('server-name'),
   groupBarIcon: document.getElementById('group-bar-icon'),
+  groupBarDesc: document.getElementById('group-bar-desc'),
   btnCopyServerInvite: document.getElementById('btn-copy-server-invite'),
   groupModPill: document.getElementById('group-mod-pill'),
   btnGroupAdmin: document.getElementById('btn-group-admin'),
@@ -537,6 +538,16 @@ const el = {
   adminTabSettings: document.getElementById('admin-tab-settings'),
   adminTabBans: document.getElementById('admin-tab-bans'),
   adminTabServers: document.getElementById('admin-tab-servers'),
+  formServerProfile: document.getElementById('form-server-profile'),
+  srvEditPreviewIcon: document.getElementById('srv-edit-preview-icon'),
+  srvEditPreviewName: document.getElementById('srv-edit-preview-name'),
+  srvEditPreviewDesc: document.getElementById('srv-edit-preview-desc'),
+  inputSrvEditName: document.getElementById('input-srv-edit-name'),
+  inputSrvEditIcon: document.getElementById('input-srv-edit-icon'),
+  srvThemeColors: document.getElementById('srv-theme-colors'),
+  inputSrvEditDesc: document.getElementById('input-srv-edit-desc'),
+  inputSrvEditWelcome: document.getElementById('input-srv-edit-welcome'),
+  inputSrvEditMaxUsers: document.getElementById('input-srv-edit-max-users'),
   formServerAfkSettings: document.getElementById('form-server-afk-settings'),
   checkServerAfkEnabled: document.getElementById('check-server-afk-enabled'),
   serverAfkMinutesField: document.getElementById('server-afk-minutes-field'),
@@ -599,6 +610,7 @@ const state = {
   permissions: {},
   serverRoles: [],
   newRoleColor: '#a855f7',
+  editServerThemeColor: '',
   currentChannelId: null,
   voiceServerId: null,
   voiceServerName: '',
@@ -801,7 +813,7 @@ async function pollSystemTelemetry() {
             : `CPU: ${cpu.toFixed(1)}%`;
           el.telemetryCpu.title = isSystem
             ? 'Uso total de CPU do Windows'
-            : `Uso de CPU do Open Speak (${stats.app_process_count || 1} processos)`;
+            : `Uso de CPU do Ricardinho Speak (${stats.app_process_count || 1} processos)`;
           setTelemetrySeverity(
             el.telemetryCpu,
             isSystem
@@ -828,7 +840,7 @@ async function pollSystemTelemetry() {
           } else {
             const mb = Number(stats.app_ram_mb) || 0;
             el.telemetryRam.textContent = `RAM: ${mb.toFixed(1)} MB`;
-            el.telemetryRam.title = `Memória privada usada pelo Open Speak (${stats.app_process_count || 1} processos)`;
+            el.telemetryRam.title = `Memória privada usada pelo Ricardinho Speak (${stats.app_process_count || 1} processos)`;
             setTelemetrySeverity(el.telemetryRam, mb >= 500 ? 'high' : mb >= 300 ? 'warn' : '');
           }
         }
@@ -1221,17 +1233,21 @@ const SERVER_GRADIENTS = [
 ];
 
 function getServerInitials(name) {
-  const words = String(name || 'OS')
+  const words = String(name || 'RS')
     .trim()
     .split(/\s+/)
     .filter(Boolean);
   if (words.length >= 2) {
     return `${words[0][0]}${words[1][0]}`.toUpperCase();
   }
-  return String(name || 'OS').slice(0, 2).toUpperCase();
+  return String(name || 'RS').slice(0, 2).toUpperCase();
 }
 
-function getServerGradient(serverId) {
+function getServerGradient(serverId, themeColor = '') {
+  if (typeof themeColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(themeColor.trim())) {
+    const c = themeColor.trim();
+    return `linear-gradient(135deg, ${c}, ${c}bb)`;
+  }
   let hash = 0;
   const s = String(serverId || 'main');
   for (let i = 0; i < s.length; i++) {
@@ -1248,8 +1264,16 @@ function syncActiveServerInviteUi() {
   const canDeleteGroup = hasServer && Boolean(!srv.isMain && (srv.isOwner || state.isGlobalAdmin));
 
   if (el.groupBarIcon) {
-    el.groupBarIcon.textContent = srv ? srv.icon || getServerInitials(srv.name) : state.connected ? '+' : 'OS';
-    el.groupBarIcon.style.background = srv ? getServerGradient(srv.id) : 'rgba(34, 197, 94, 0.18)';
+    el.groupBarIcon.textContent = srv ? srv.icon || getServerInitials(srv.name) : state.connected ? '+' : 'RS';
+    el.groupBarIcon.style.background = srv
+      ? getServerGradient(srv.id, srv.themeColor)
+      : 'rgba(34, 197, 94, 0.18)';
+  }
+  if (el.groupBarDesc) {
+    const desc = srv?.description ? srv.description.trim() : '';
+    el.groupBarDesc.textContent = desc;
+    el.groupBarDesc.title = desc;
+    el.groupBarDesc.classList.toggle('hidden', !desc);
   }
   if (el.onlineCount) {
     el.onlineCount.classList.toggle('hidden', !hasServer);
@@ -1362,8 +1386,48 @@ function renderActiveVoiceBar() {
   }
 }
 
+function updateServerEditPreview() {
+  const srv = state.activeServer;
+  const nameVal = (el.inputSrvEditName?.value || srv?.name || 'Servidor').trim();
+  const iconVal = (el.inputSrvEditIcon?.value || '').trim();
+  const descVal = (el.inputSrvEditDesc?.value || '').trim();
+  const colorVal = state.editServerThemeColor || '';
+
+  if (el.srvEditPreviewIcon) {
+    el.srvEditPreviewIcon.textContent = iconVal || getServerInitials(nameVal);
+    el.srvEditPreviewIcon.style.background = getServerGradient(srv?.id || 'main', colorVal);
+  }
+  if (el.srvEditPreviewName) {
+    el.srvEditPreviewName.textContent = nameVal || 'Nome do Servidor';
+  }
+  if (el.srvEditPreviewDesc) {
+    el.srvEditPreviewDesc.textContent = descVal || 'Sem descrição definida';
+  }
+}
+
 function syncServerSettingsForm() {
   const srv = state.activeServer;
+  if (el.inputSrvEditName) {
+    el.inputSrvEditName.value = srv?.name || '';
+  }
+  if (el.inputSrvEditIcon) {
+    el.inputSrvEditIcon.value = srv?.icon || '';
+  }
+  if (el.inputSrvEditDesc) {
+    el.inputSrvEditDesc.value = srv?.description || '';
+  }
+  if (el.inputSrvEditWelcome) {
+    el.inputSrvEditWelcome.value = srv?.welcomeMessage || '';
+  }
+  if (el.inputSrvEditMaxUsers) {
+    el.inputSrvEditMaxUsers.value = String(srv?.maxUsersPerChannel || 16);
+  }
+  state.editServerThemeColor = srv?.themeColor || '';
+  el.srvThemeColors?.querySelectorAll('[data-srv-color]').forEach((btn) => {
+    btn.classList.toggle('active', (btn.dataset.srvColor || '') === state.editServerThemeColor);
+  });
+  updateServerEditPreview();
+
   if (el.checkServerAfkEnabled) {
     el.checkServerAfkEnabled.checked = Boolean(srv?.afkEnabled);
   }
@@ -1390,10 +1454,12 @@ function renderServerRail() {
     btn.type = 'button';
     btn.className = 'server-rail-btn';
     btn.textContent = srv.icon || getServerInitials(srv.name);
-    btn.title = `${srv.name}${srv.role === 'admin' ? ' (Admin)' : srv.role === 'mod' ? ' (Mod)' : ''}\nBotão direito para convite/opções`;
+    btn.title = `${srv.name}${srv.description ? ` — ${srv.description}` : ''}${srv.role === 'admin' ? ' (Admin)' : srv.role === 'mod' ? ' (Mod)' : ''}\nBotão direito para convite/opções`;
     if (srv.id === state.activeServerId) {
-      btn.style.background = getServerGradient(srv.id);
+      btn.style.background = getServerGradient(srv.id, srv.themeColor);
       btn.style.color = '#ffffff';
+    } else if (srv.themeColor && /^#[0-9a-fA-F]{6}$/.test(srv.themeColor)) {
+      btn.style.borderColor = `${srv.themeColor}88`;
     }
 
     btn.addEventListener('click', () => {
@@ -1677,9 +1743,11 @@ function connectWebSocket() {
         appendSystemMessage(
           !state.activeServerId
             ? 'Conectado! Clique no botão "+" na barra lateral esquerda para entrar em um servidor com convite ou criar o seu.'
-            : msg.currentChannelId
-              ? `Conectado a ${msg.serverName}.`
-              : `Conectado a ${msg.serverName}. Clique em uma sala à esquerda para entrar na voz.`
+            : state.activeServer?.welcomeMessage
+              ? state.activeServer.welcomeMessage
+              : msg.currentChannelId
+                ? `Conectado a ${msg.serverName}.`
+                : `Conectado a ${msg.serverName}. Clique em uma sala à esquerda para entrar na voz.`
         );
         if (msg.notice) showToast(msg.notice);
         if (msg.expiredInvite) {
@@ -1759,6 +1827,9 @@ function connectWebSocket() {
         renderChannelTree();
         renderActiveChannelHeader();
         renderLiveStreamsBar();
+        if (state.activeServer?.welcomeMessage && !msg.voiceChanged) {
+          appendSystemMessage(`[${state.activeServer.name}] ${state.activeServer.welcomeMessage}`);
+        }
         if (msg.notice) showToast(msg.notice);
 
         if (msg.voiceChanged && Array.isArray(msg.peers) && msg.peers.length > 0) {
@@ -3939,7 +4010,7 @@ el.channelTree.addEventListener('scroll', closeContextMenu);
 function renderActiveChannelHeader() {
   if (!state.currentChannelId) {
     if (state.connected && !state.activeServerId) {
-      el.activeChannelName.textContent = 'Bem-vindo ao Open Speak!';
+      el.activeChannelName.textContent = 'Bem-vindo ao Ricardinho Speak!';
       el.activeChannelDesc.textContent = 'Clique no botão "+" na barra lateral esquerda para entrar em um servidor com convite ou criar o seu grupo.';
       el.activeChannelPeers.textContent = 'Sem grupo';
       el.chatInput.placeholder = 'Entre em um grupo e selecione uma sala para conversar...';
@@ -4721,6 +4792,44 @@ function selectAdminTab(tab) {
   }
 }
 
+el.inputSrvEditName?.addEventListener('input', updateServerEditPreview);
+el.inputSrvEditIcon?.addEventListener('input', updateServerEditPreview);
+el.inputSrvEditDesc?.addEventListener('input', updateServerEditPreview);
+
+el.srvThemeColors?.querySelectorAll('[data-srv-color]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    state.editServerThemeColor = btn.dataset.srvColor || '';
+    el.srvThemeColors.querySelectorAll('[data-srv-color]').forEach((b) => {
+      b.classList.toggle('active', b === btn);
+    });
+    updateServerEditPreview();
+  });
+});
+
+el.formServerProfile?.addEventListener('submit', (e) => {
+  e.preventDefault();
+  if (!state.connected || state.role !== 'admin' || !state.activeServer) return;
+  const name = (el.inputSrvEditName?.value || '').trim();
+  if (name.length < 2) {
+    showToast('O nome do servidor deve ter pelo menos 2 caracteres.', true);
+    return;
+  }
+  const icon = (el.inputSrvEditIcon?.value || '').trim().slice(0, 4);
+  const description = (el.inputSrvEditDesc?.value || '').trim().slice(0, 140);
+  const welcomeMessage = (el.inputSrvEditWelcome?.value || '').trim().slice(0, 200);
+  const maxUsersPerChannel = Math.max(2, Math.min(50, Number(el.inputSrvEditMaxUsers?.value) || 16));
+  sendWs({
+    type: 'admin-action',
+    action: 'update-server-profile',
+    name,
+    icon,
+    description,
+    themeColor: state.editServerThemeColor || '',
+    welcomeMessage,
+    maxUsersPerChannel
+  });
+});
+
 el.checkServerAfkEnabled?.addEventListener('change', () => {
   if (el.serverAfkMinutesField) {
     el.serverAfkMinutesField.style.opacity = el.checkServerAfkEnabled.checked ? '1' : '0.55';
@@ -4925,10 +5034,12 @@ el.btnGroupAdmin?.addEventListener('click', () => {
 
 el.btnGroupRename?.addEventListener('click', () => {
   if (!state.connected || state.role !== 'admin' || !state.activeServer) return;
-  state.renamingServerId = state.activeServer.id;
-  el.inputRenameServerName.value = state.activeServer.name;
-  openModal('modal-rename-server');
-  el.inputRenameServerName.focus();
+  openAdminPanel('group');
+  selectAdminTab('settings');
+  setTimeout(() => {
+    el.inputSrvEditName?.focus();
+    el.inputSrvEditName?.select();
+  }, 40);
 });
 
 el.btnGroupDelete?.addEventListener('click', () => {
@@ -5568,7 +5679,7 @@ el.btnCopyLink?.addEventListener('click', async () => {
   const ch = findChannelById(state.currentChannelId);
   try {
     await navigator.clipboard.writeText(shareUrl);
-    showToast(`Link de #${ch ? ch.name : 'Open Speak'} copiado!`);
+    showToast(`Link de #${ch ? ch.name : 'Ricardinho Speak'} copiado!`);
   } catch {
     showToast(shareUrl);
   }
@@ -6039,7 +6150,7 @@ function initTauriBridge() {
   }
   if (el.pttHintText) {
     el.pttHintText.textContent =
-      'Push-to-Talk Global ativo no Open Speak Desktop — funciona mesmo dentro de jogos em tela cheia!';
+      'Push-to-Talk Global ativo no Ricardinho Speak Desktop — funciona mesmo dentro de jogos em tela cheia!';
   }
   if (el.shortcutsHintText) {
     el.shortcutsHintText.textContent =

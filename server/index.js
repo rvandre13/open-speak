@@ -140,7 +140,7 @@ export function loadConfig(configPath = DEFAULT_CONFIG_PATH) {
         : 'data/users.json';
 
   return {
-    serverName: process.env.SERVER_NAME || fileConfig.serverName || 'Open Speak Server',
+    serverName: process.env.SERVER_NAME || fileConfig.serverName || 'Ricardinho Speak Server',
     host: process.env.HOST || fileConfig.host || '0.0.0.0',
     port: process.env.PORT !== undefined ? Number(process.env.PORT) : (fileConfig.port ?? 3000),
     adminToken: configuredToken || `os-${crypto.randomBytes(4).toString('hex')}`,
@@ -206,7 +206,7 @@ export function createOpenSpeakServer(overrides = {}) {
       const state = roomManager.getPublicState(DEFAULT_SERVER_ID);
       sendHttpJson(res, 200, {
         status: 'ok',
-        app: 'Open Speak',
+        app: 'Ricardinho Speak',
         serverName: config.serverName,
         authRequired: true,
         requireInviteCode: Boolean(config.inviteCode),
@@ -231,6 +231,8 @@ export function createOpenSpeakServer(overrides = {}) {
           id: srv.id,
           name: srv.name,
           icon: srv.icon || '',
+          description: srv.description || '',
+          themeColor: srv.themeColor || '',
           inviteCode: srv.inviteCode,
           memberCount: userStore.memberships.get(srv.id)?.size || 0,
           onlineCount: roomManager.getServerOnlineCount(srv.id)
@@ -298,7 +300,9 @@ export function createOpenSpeakServer(overrides = {}) {
           return;
         }
         const release = await relRes.json();
-        const exeAsset = (release.assets || []).find((a) => a.name === 'Open-Speak-Installer.exe');
+        const exeAsset =
+          (release.assets || []).find((a) => a.name === 'Ricardinho-Speak-Installer.exe') ||
+          (release.assets || []).find((a) => a.name === 'Open-Speak-Installer.exe');
         if (!exeAsset) {
           res.writeHead(404);
           res.end('Installer Not Found');
@@ -317,7 +321,7 @@ export function createOpenSpeakServer(overrides = {}) {
         res.writeHead(200, {
           'Content-Type': 'application/octet-stream',
           'Content-Length': buf.length,
-          'Content-Disposition': 'attachment; filename="Open-Speak-Installer.exe"'
+          'Content-Disposition': `attachment; filename="${exeAsset.name}"`
         });
         res.end(buf);
       } catch {
@@ -2126,6 +2130,38 @@ export function createOpenSpeakServer(overrides = {}) {
             return;
           }
 
+          if (action === 'update-server-profile') {
+            const res = await userStore.updateServerProfile(sid, {
+              name: msg.name,
+              description: msg.description,
+              icon: msg.icon,
+              themeColor: msg.themeColor,
+              welcomeMessage: msg.welcomeMessage,
+              maxUsersPerChannel: msg.maxUsersPerChannel
+            });
+            if (!res.ok) {
+              sendJson(ws, { type: 'error', code: res.code, message: res.error });
+              return;
+            }
+            roomManager.setServerMaxUsers(sid, res.server.maxUsersPerChannel);
+            broadcastState(sid);
+
+            const memberKeys = new Set(userStore.getServerMemberUsernames(sid));
+            for (const [uid, sock] of socketsByUserId.entries()) {
+              const u = roomManager.getUser(uid);
+              if (!u) continue;
+              const uKey = String(u.username || '').toLowerCase();
+              if (!memberKeys.has(uKey) && u.serverId !== sid && u.voiceServerId !== sid) continue;
+              sendJson(sock, {
+                type: 'servers-list',
+                activeServerName: u.serverId === sid ? res.server.name : undefined,
+                servers: userStore.getUserServers(u.username),
+                notice: uid === userId ? `Dados do servidor "${res.server.name}" salvos!` : undefined
+              });
+            }
+            break;
+          }
+
           if (action === 'update-server-settings') {
             const wantAfk = Boolean(msg.afkEnabled);
             const rawMinutes =
@@ -2640,6 +2676,7 @@ export function createOpenSpeakServer(overrides = {}) {
     await userStore.init();
     roomManager.loadPersistedChannels(userStore.listChannels());
     for (const srv of userStore.listAllServers()) {
+      roomManager.setServerMaxUsers(srv.id, srv.maxUsersPerChannel);
       if (srv.afkEnabled && (!srv.afkChannelId || !roomManager.channels.has(srv.afkChannelId))) {
         const afkCh = roomManager.ensureAfkChannel(srv.id);
         await userStore.saveChannel(afkCh);
@@ -2688,7 +2725,7 @@ if (isMainModule) {
   app
     .start()
     .then(({ url, host, port, storageType }) => {
-      console.log(`🎙️  Open Speak rodando em ${url} (bind ${host}:${port})`);
+      console.log(`🎙️  Ricardinho Speak rodando em ${url} (bind ${host}:${port})`);
       console.log(`💾 Banco de contas: ${storageType === 'postgresql' ? 'PostgreSQL (DATABASE_URL)' : 'Arquivo local (data/users.json)'}`);
       console.log(`🛡️  Token de Administrador: ${app.config.adminToken}`);
       if (app.config.inviteCode) {
@@ -2696,7 +2733,7 @@ if (isMainModule) {
       }
     })
     .catch((err) => {
-      console.error('Erro ao iniciar Open Speak:', err);
+      console.error('Erro ao iniciar Ricardinho Speak:', err);
       process.exit(1);
     });
 }

@@ -1,7 +1,7 @@
 [package]
 name = "open-speak-desktop"
-version = "2.8.1"
-description = "Open Speak Desktop — Comunicador de voz superleve para jogos com Push-to-Talk global, System Tray, instância única, protocolo openspeak:// e auto-updater"
+version = "2.9.0"
+description = "Ricardinho Speak Desktop — Comunicador de voz superleve para jogos com Push-to-Talk global, System Tray, instância única, compartilhamento de tela P2P e auto-updater"
 edition = "2021"
 
 [build-dependencies]

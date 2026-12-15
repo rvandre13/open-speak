@@ -37,6 +37,7 @@ function isReservedAfkName(name) {
 export class RoomManager {
   constructor(config = {}) {
     this.maxUsersPerChannel = Number(config.maxUsersPerChannel) || 16;
+    this.serverMaxUsers = new Map();
     this.channels = new Map();
     this.users = new Map();
     this.bans = new Map(); // ip -> { ip, nickname, reason, by, bannedAt }
@@ -73,6 +74,19 @@ export class RoomManager {
     this.defaultChannelId =
       Array.from(this.channels.values()).find((c) => c.serverId === 'main' && !c.isCategory)?.id ||
       this.channels.keys().next().value;
+  }
+
+  setServerMaxUsers(serverId, limit) {
+    const sid = serverId || 'main';
+    const parsed = Math.round(Number(limit));
+    if (Number.isFinite(parsed) && parsed >= 2 && parsed <= 50) {
+      this.serverMaxUsers.set(sid, parsed);
+    }
+  }
+
+  getServerMaxUsers(serverId) {
+    const sid = serverId || 'main';
+    return this.serverMaxUsers.get(sid) || this.maxUsersPerChannel;
   }
 
   getDefaultChannelId(serverId = 'main') {
@@ -268,7 +282,7 @@ export class RoomManager {
 
     if (sid && channelId && this.channels.has(channelId)) {
       const requested = this.channels.get(channelId);
-      if (requested.serverId === sid && !requested.isCategory && requested.users.size < this.maxUsersPerChannel) {
+      if (requested.serverId === sid && !requested.isCategory && requested.users.size < this.getServerMaxUsers(sid)) {
         if (!requested.passwordHash || verifyPassword(password, requested.passwordHash)) {
           targetChannelId = channelId;
         } else {
@@ -350,7 +364,7 @@ export class RoomManager {
     let explicitChannelId = null;
     if (sid && channelId && this.channels.has(channelId)) {
       const requested = this.channels.get(channelId);
-      if (requested.serverId === sid && !requested.isCategory && requested.users.size < this.maxUsersPerChannel) {
+      if (requested.serverId === sid && !requested.isCategory && requested.users.size < this.getServerMaxUsers(sid)) {
         if (!requested.passwordHash || verifyPassword(password, requested.passwordHash)) {
           explicitChannelId = channelId;
         } else {
@@ -797,7 +811,7 @@ export class RoomManager {
       };
     }
 
-    if (targetChannel.users.size >= this.maxUsersPerChannel) {
+    if (targetChannel.users.size >= this.getServerMaxUsers(targetChannel.serverId)) {
       return { ok: false, code: 'CHANNEL_FULL', error: 'Este canal atingiu o limite de usuários.' };
     }
 
@@ -1204,7 +1218,7 @@ export class RoomManager {
       mutedRoom: Boolean(channel.mutedRoom || channel.isAfk),
       isAfk: Boolean(channel.isAfk),
       userCount: users.length,
-      maxUsers: this.maxUsersPerChannel,
+      maxUsers: this.getServerMaxUsers(channel.serverId),
       users
     };
   }

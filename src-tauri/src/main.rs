@@ -654,7 +654,7 @@ async fn run_auto_update(app: AppHandle, silent_when_latest: bool) -> Result<Str
                 UpdateStatusPayload {
                     status: "restarting".to_string(),
                     version: new_ver,
-                    message: "Atualização instalada! Reiniciando Open Speak...".to_string(),
+                    message: "Atualização instalada! Reiniciando Ricardinho Speak...".to_string(),
                     percent: 100,
                 },
             );
@@ -669,7 +669,7 @@ async fn run_auto_update(app: AppHandle, silent_when_latest: bool) -> Result<Str
                         status: "up-to-date".to_string(),
                         version: String::new(),
                         message: format!(
-                            "Open Speak já está na versão mais recente (v{}).",
+                            "Ricardinho Speak já está na versão mais recente (v{}).",
                             env!("CARGO_PKG_VERSION")
                         ),
                         percent: 0,
@@ -754,12 +754,12 @@ fn main() {
         ])
         .setup(move |app| {
             start_mouse_shortcut_watcher(app.handle().clone(), Arc::clone(&mouse_shortcuts));
-            let show_item = MenuItem::with_id(app, "show", "Abrir Open Speak", true, None::<&str>)?;
+            let show_item = MenuItem::with_id(app, "show", "Abrir Ricardinho Speak", true, None::<&str>)?;
             let mute_item = MenuItem::with_id(app, "mute", "Mutar / Desmutar Microfone", true, None::<&str>)?;
             let deafen_item = MenuItem::with_id(app, "deafen", "Silenciar / Ativar Áudio", true, None::<&str>)?;
             let update_item = MenuItem::with_id(app, "check-update", "Verificar Atualizações", true, None::<&str>)?;
             let sep = PredefinedMenuItem::separator(app)?;
-            let quit_item = MenuItem::with_id(app, "quit", "Sair do Open Speak", true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(app, "quit", "Sair do Ricardinho Speak", true, None::<&str>)?;
 
             let menu = Menu::with_items(
                 app,
@@ -768,7 +768,7 @@ fn main() {
 
             let mut tray_builder = TrayIconBuilder::with_id("main-tray")
                 .menu(&menu)
-                .tooltip("Open Speak")
+                .tooltip("Ricardinho Speak")
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app_handle, event| match event.id.as_ref() {
                     "show" => show_main_window(app_handle),
@@ -824,5 +824,5 @@ fn main() {
             }
         })
         .run(tauri::generate_context!())
-        .expect("Erro ao iniciar Open Speak Desktop");
+        .expect("Erro ao iniciar Ricardinho Speak Desktop");
 }

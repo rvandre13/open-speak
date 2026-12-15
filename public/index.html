@@ -3,22 +3,22 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Open Speak — Voz Superleve para Jogos</title>
-  <link rel="icon" type="image/png" href="/assets/favicon.png" />
-  <link rel="stylesheet" href="/styles.css?v=26" />
+  <title>Ricardinho Speak — Voz Superleve para Jogos</title>
+  <link rel="icon" type="image/png" href="/assets/favicon.png?v=29" />
+  <link rel="stylesheet" href="/styles.css?v=29" />
 </head>
 <body>
   <div id="app" class="app-shell">
     <!-- Barra Superior Global do Aplicativo -->
     <header class="topbar">
       <div class="topbar-brand">
-        <img src="/assets/logo.png" class="brand-logo-img" alt="Open Speak" width="30" height="30" />
-        <span class="brand-title">Open Speak</span>
+        <img src="/assets/logo.png?v=29" class="brand-logo-img" alt="Ricardinho Speak" width="30" height="30" />
+        <span class="brand-title">Ricardinho Speak</span>
       </div>
 
       <div class="topbar-status">
         <button id="btn-reset-audio" class="btn-ghost btn-sm" title="Reconectar áudio e microfone sem sair da sala">↻ Áudio</button>
-        <button id="btn-top-update" class="btn-ghost btn-sm hidden" title="Verificar e instalar atualizações do Open Speak">⬇ Atualizar</button>
+        <button id="btn-top-update" class="btn-ghost btn-sm hidden" title="Verificar e instalar atualizações do Ricardinho Speak">⬇ Atualizar</button>
         <button id="btn-admin" class="btn-ghost btn-sm hidden" title="Painel de Administração do Aplicativo (Dono do App)">ADMIN APP</button>
         <button id="btn-account" class="account-pill hidden" title="Minha conta e sair (Logout)">
           <span id="account-avatar" class="avatar-circle sm">?</span>
@@ -30,8 +30,9 @@
     <!-- Segunda Barra: Exclusiva do Grupo / Servidor Atual -->
     <div id="group-bar" class="group-bar" aria-label="Informações e controles do grupo atual">
       <div class="group-bar-left">
-        <span id="group-bar-icon" class="group-bar-icon">OS</span>
+        <span id="group-bar-icon" class="group-bar-icon">RS</span>
         <strong id="server-name" class="group-bar-name">Desconectado</strong>
+        <span id="group-bar-desc" class="group-bar-desc hidden"></span>
         <span id="connection-pill" class="status-pill offline">
           <span class="dot"></span>
           <span id="connection-text">Offline</span>
@@ -43,7 +44,7 @@
         <button id="btn-copy-server-invite" class="btn-secondary btn-sm hidden" title="Copiar link de convite deste grupo">🔗 Copiar link</button>
         <span id="group-mod-pill" class="mod-badge hidden" title="Você é Moderador neste grupo">MOD DO GRUPO</span>
         <button id="btn-group-admin" class="btn-group-admin btn-sm hidden" title="Gerenciar líderes, permissões de moderadores e banimentos deste grupo">⚙ Admin do Grupo</button>
-        <button id="btn-group-rename" class="btn-ghost btn-sm hidden" title="Renomear este grupo">Renomear</button>
+        <button id="btn-group-rename" class="btn-ghost btn-sm hidden" title="Editar nome, descrição, ícone, cor e regras deste servidor">✎ Editar Servidor</button>
         <button id="btn-group-delete" class="btn-danger-sm hidden" title="Excluir este grupo permanentemente">Excluir Grupo</button>
       </div>
     </div>
@@ -253,7 +254,7 @@
         <span id="telemetry-cpu" class="telemetry-item" title="Uso de CPU do sistema">CPU: --%</span>
         <span id="telemetry-ram" class="telemetry-item" title="Uso de Memória RAM">RAM: --</span>
       </div>
-      <span class="telemetry-brand">Open Speak v2.8.1</span>
+      <span class="telemetry-brand">Ricardinho Speak v2.9.0</span>
     </footer>
   </div>
 
@@ -261,8 +262,8 @@
   <div id="modal-connect" class="modal-backdrop hidden">
     <div class="modal-card modal-auth">
       <div class="modal-brand-hero">
-        <img src="/assets/logo.png" class="brand-logo-hero" alt="Open Speak" width="76" height="76" />
-        <h1>Open Speak</h1>
+        <img src="/assets/logo.png?v=29" class="brand-logo-hero" alt="Ricardinho Speak" width="76" height="76" />
+        <h1>Ricardinho Speak</h1>
         <p class="muted-text">Comunicação por voz ultraleve para amigos</p>
       </div>
 
@@ -308,7 +309,7 @@
         </div>
 
         <div id="server-url-toggle-row" class="row-between hidden">
-          <span class="hint-text">Conexão automática: <strong>Open Speak Cloud</strong></span>
+          <span class="hint-text">Conexão automática: <strong>Ricardinho Speak Cloud</strong></span>
           <button type="button" id="btn-toggle-server-url" class="btn-ghost btn-sm">Avançado</button>
         </div>
 
@@ -667,7 +668,7 @@
               <button type="button" id="btn-clear-ptt" class="btn-ghost btn-sm" title="Remover atalho">×</button>
             </div>
           </div>
-          <p id="ptt-hint-text" class="hint-text">Segure esta tecla enquanto a aba do Open Speak estiver em foco para falar.</p>
+          <p id="ptt-hint-text" class="hint-text">Segure esta tecla enquanto a aba do Ricardinho Speak estiver em foco para falar.</p>
         </div>
 
         <!-- Atalhos de Teclado (Microfone e Áudio) -->
@@ -791,7 +792,7 @@
         <div id="settings-tab-telemetry" class="form-stack hidden">
           <div class="panel-box form-stack">
             <strong style="font-size: 13px;">Barra de Telemetria no Rodapé</strong>
-            <p class="hint-text">Escolha quais informações em tempo real aparecem na barra discreta no rodapé do Open Speak.</p>
+            <p class="hint-text">Escolha quais informações em tempo real aparecem na barra discreta no rodapé do Ricardinho Speak.</p>
 
             <label class="checkbox-row">
               <input id="check-telemetry-enabled" type="checkbox" checked />
@@ -801,7 +802,7 @@
             <div class="field" style="margin-top: 4px;">
               <span>Medição de CPU e Memória RAM</span>
               <div class="segmented-control">
-                <button type="button" class="seg-btn active" data-telemetry-scope="app">Open Speak (App)</button>
+                <button type="button" class="seg-btn active" data-telemetry-scope="app">Ricardinho Speak (App)</button>
                 <button type="button" class="seg-btn" data-telemetry-scope="system">Sistema (PC inteiro)</button>
               </div>
             </div>
@@ -820,7 +821,7 @@
                 <span>Uso de Memória RAM</span>
               </label>
             </div>
-            <p class="hint-text">No Open Speak Desktop (Windows), CPU e RAM são lidos diretamente do sistema com consumo praticamente zero.</p>
+            <p class="hint-text">No Ricardinho Speak Desktop (Windows), CPU e RAM são lidos diretamente do sistema com consumo praticamente zero.</p>
           </div>
         </div>
 
@@ -885,7 +886,7 @@
           </div>
           <div class="row-between">
             <span class="muted-text">Versão</span>
-            <span class="mono-badge">v2.8.1</span>
+            <span class="mono-badge">v2.9.0</span>
           </div>
         </div>
 
@@ -937,7 +938,7 @@
         <div id="admin-tabs-bar" class="segmented-control">
           <button type="button" id="btn-admin-tab-accounts" class="seg-btn active" data-admin-tab="accounts">Membros &amp; Cargos</button>
           <button type="button" id="btn-admin-tab-roles" class="seg-btn" data-admin-tab="roles">Permissões</button>
-          <button type="button" id="btn-admin-tab-settings" class="seg-btn" data-admin-tab="settings">Configurações</button>
+          <button type="button" id="btn-admin-tab-settings" class="seg-btn" data-admin-tab="settings">Servidor &amp; Config.</button>
           <button type="button" class="seg-btn" data-admin-tab="bans">Banimentos (IP)</button>
           <button type="button" id="btn-admin-tab-servers" class="seg-btn hidden" data-admin-tab="servers-db">Servidores (BD)</button>
         </div>
@@ -995,6 +996,65 @@
         </div>
 
         <div id="admin-tab-settings" class="form-stack hidden">
+          <form id="form-server-profile" class="panel-box form-stack">
+            <div class="server-edit-preview">
+              <div id="srv-edit-preview-icon" class="server-preview-badge">RS</div>
+              <div class="server-edit-preview-text">
+                <strong id="srv-edit-preview-name">Nome do Servidor</strong>
+                <span id="srv-edit-preview-desc" class="muted-text">Sem descrição definida</span>
+              </div>
+            </div>
+
+            <div class="grid-2">
+              <label class="field">
+                <span>Nome do Servidor</span>
+                <input id="input-srv-edit-name" type="text" minlength="2" maxlength="32" placeholder="Ex: Squad do Ricardinho" required />
+              </label>
+
+              <label class="field">
+                <span>Sigla ou Emoji (barra lateral)</span>
+                <input id="input-srv-edit-icon" type="text" maxlength="4" placeholder="Ex: RS, 🎮, 🔥 (opcional)" />
+              </label>
+            </div>
+
+            <div class="field">
+              <span>Cor do Ícone do Servidor</span>
+              <div id="srv-theme-colors" class="role-color-swatches" role="radiogroup" aria-label="Cor do servidor">
+                <button type="button" class="color-swatch color-swatch-auto active" data-srv-color="" title="Automática">Auto</button>
+                <button type="button" class="color-swatch" data-srv-color="#a855f7" style="background:#a855f7" title="Roxo Neon"></button>
+                <button type="button" class="color-swatch" data-srv-color="#06b6d4" style="background:#06b6d4" title="Ciano"></button>
+                <button type="button" class="color-swatch" data-srv-color="#3b82f6" style="background:#3b82f6" title="Azul"></button>
+                <button type="button" class="color-swatch" data-srv-color="#22c55e" style="background:#22c55e" title="Esmeralda"></button>
+                <button type="button" class="color-swatch" data-srv-color="#f59e0b" style="background:#f59e0b" title="Dourado"></button>
+                <button type="button" class="color-swatch" data-srv-color="#f97316" style="background:#f97316" title="Laranja"></button>
+                <button type="button" class="color-swatch" data-srv-color="#ec4899" style="background:#ec4899" title="Rosa"></button>
+                <button type="button" class="color-swatch" data-srv-color="#ef4444" style="background:#ef4444" title="Vermelho"></button>
+              </div>
+            </div>
+
+            <label class="field">
+              <span>Descrição / Sobre o Servidor</span>
+              <input id="input-srv-edit-desc" type="text" maxlength="140" placeholder="Ex: Clã oficial de CS2 e Valorant — respeite a galera!" />
+            </label>
+
+            <div class="grid-2">
+              <label class="field">
+                <span>Mensagem de boas-vindas (opcional)</span>
+                <input id="input-srv-edit-welcome" type="text" maxlength="200" placeholder="Ex: Bem-vindo! Entre no Lobby e chame o squad." />
+              </label>
+
+              <label class="field">
+                <span>Limite de pessoas por sala</span>
+                <input id="input-srv-edit-max-users" type="number" min="2" max="50" value="16" required />
+              </label>
+            </div>
+
+            <div class="row-between">
+              <span class="hint-text">Atualiza instantaneamente para todos os membros e na página de convite.</span>
+              <button type="submit" class="btn-primary btn-sm">Salvar dados do servidor</button>
+            </div>
+          </form>
+
           <form id="form-server-afk-settings" class="panel-box form-stack">
             <strong style="font-size: 13px;">Sala AFK Automática</strong>
             <label class="checkbox-row">
@@ -1117,6 +1177,6 @@
   <!-- Toast de Notificação -->
   <div id="toast" class="toast hidden" role="status"></div>
 
-  <script type="module" src="/js/app.js?v=27"></script>
+  <script type="module" src="/js/app.js?v=29"></script>
 </body>
 </html>

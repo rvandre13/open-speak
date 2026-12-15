@@ -1149,3 +1149,86 @@ test('Open Speak v2.8: compartilhamento de tela P2P sob demanda (qualidade, FPS,
   );
   assert.equal(stoppedEvt.userId, sw.userId);
 });
+
+test('Ricardinho Speak v2.9: edição completa dos dados do servidor (nome, ícone, cor, descrição, boas-vindas e limite por sala)', async (t) => {
+  const app = createOpenSpeakServer({
+    port: 0,
+    host: '127.0.0.1',
+    adminToken: 'profile-admin',
+    usersFilePath: null
+  });
+  const { port, url } = await app.start();
+  const wsUrl = `ws://127.0.0.1:${port}/ws`;
+  t.after(async () => app.close());
+
+  // 1. /api/health informa o novo nome Ricardinho Speak
+  const healthRes = await fetch(`${url}/api/health`);
+  const health = await healthRes.json();
+  assert.equal(health.app, 'Ricardinho Speak');
+
+  const ownerReg = await registerUser(url, { username: 'DonoSrv', password: '1234' });
+  const memberReg = await registerUser(url, { username: 'MembroSrv', password: '1234' });
+  const extraReg = await registerUser(url, { username: 'ExtraSrv', password: '1234' });
+
+  const owner = await createClient(wsUrl);
+  const member = await createClient(wsUrl);
+  const extra = await createClient(wsUrl);
+  t.after(async () => {
+    await owner.close();
+    await member.close();
+    await extra.close();
+  });
+
+  owner.send({ type: 'hello', token: ownerReg.token });
+  await owner.waitFor((m) => m.type === 'welcome');
+
+  owner.send({ type: 'create-server', name: 'Clã Inicial' });
+  const createdSw = await owner.waitFor((m) => m.type === 'server-switched');
+  const inviteCode = createdSw.activeServer.inviteCode;
+  const lobbyCh = createdSw.state.channels.find((c) => !c.isCategory);
+
+  member.send({ type: 'hello', token: memberReg.token, inviteCode });
+  await member.waitFor((m) => m.type === 'welcome' && m.activeServerId === createdSw.activeServerId);
+
+  // 2. Dono edita nome, ícone, cor, descrição, boas-vindas e limite por sala (2 pessoas)
+  owner.send({
+    type: 'admin-action',
+    action: 'update-server-profile',
+    name: 'Squad Ricardinho',
+    icon: 'RS',
+    themeColor: '#a855f7',
+    description: 'Clã oficial de CS2',
+    welcomeMessage: 'Bem-vindo ao Squad!',
+    maxUsersPerChannel: 2
+  });
+
+  const memberUpdated = await member.waitFor(
+    (m) => m.type === 'servers-list' && m.activeServerName === 'Squad Ricardinho'
+  );
+  const updatedSrv = memberUpdated.servers.find((s) => s.id === createdSw.activeServerId);
+  assert.equal(updatedSrv.name, 'Squad Ricardinho');
+  assert.equal(updatedSrv.icon, 'RS');
+  assert.equal(updatedSrv.themeColor, '#a855f7');
+  assert.equal(updatedSrv.description, 'Clã oficial de CS2');
+  assert.equal(updatedSrv.welcomeMessage, 'Bem-vindo ao Squad!');
+  assert.equal(updatedSrv.maxUsersPerChannel, 2);
+
+  // 3. Endpoint público de convite (/api/invites/:code) retorna a descrição e cor atualizadas
+  const invRes = await fetch(`${url}/api/invites/${encodeURIComponent(inviteCode)}`);
+  const invData = await invRes.json();
+  assert.equal(invData.server.name, 'Squad Ricardinho');
+  assert.equal(invData.server.description, 'Clã oficial de CS2');
+  assert.equal(invData.server.themeColor, '#a855f7');
+
+  // 4. Novo limite de 2 pessoas por sala é respeitado no RoomManager
+  owner.send({ type: 'join-channel', channelId: lobbyCh.id });
+  await owner.waitFor((m) => m.type === 'channel-joined' && m.channelId === lobbyCh.id);
+  member.send({ type: 'join-channel', channelId: lobbyCh.id });
+  await member.waitFor((m) => m.type === 'channel-joined' && m.channelId === lobbyCh.id);
+
+  extra.send({ type: 'hello', token: extraReg.token, inviteCode });
+  await extra.waitFor((m) => m.type === 'welcome' && m.activeServerId === createdSw.activeServerId);
+  extra.send({ type: 'join-channel', channelId: lobbyCh.id });
+  const fullErr = await extra.waitFor((m) => m.type === 'error' && m.code === 'CHANNEL_FULL');
+  assert.equal(fullErr.code, 'CHANNEL_FULL');
+});

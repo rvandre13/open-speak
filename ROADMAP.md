@@ -9,6 +9,10 @@
 
 ---
 
+## Concluído (`v2.9.0`)
+- [x] **Rebranding completo para Ricardinho Speak + nova identidade visual:** nome atualizado em todo o app Web, Desktop, bandeja do sistema, `/join` e instalador Windows (`Ricardinho-Speak-Installer.exe`), junto com todos os novos ícones PNG e `.ico` multi-resolução (incluindo o instalador NSIS/MSI).
+- [x] **Página completa de Edição dos Dados do Servidor (`Servidor & Config.` + botão `✎ Editar Servidor`):** edição ao vivo com prévia visual de **Nome**, **Sigla/Emoji do ícone**, **Cor personalizada do tema**, **Descrição** (exibida na barra do grupo e na página de convite), **Mensagem de boas-vindas** e **Limite de pessoas por sala** (`2` a `50`), além da **Sala AFK Automática**, tudo salvo no PostgreSQL/JSON e sincronizado em tempo real para todos os membros.
+
 ## Concluído (`v2.8.1`)
 - [x] **Regulagem de volume do som de Mute (Microfone e Áudio):** novo controle deslizante (`0%` mudo até `200%`) em **Configurações → Áudio e Atalhos** com prévia automática ao soltar e botões **`Testar Mic`** / **`Testar Áudio`**.
 

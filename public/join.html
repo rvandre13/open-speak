@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Abrir no Open Speak</title>
-  <link rel="icon" type="image/png" href="/assets/favicon.png" />
+  <title>Abrir no Ricardinho Speak</title>
+  <link rel="icon" type="image/png" href="/assets/favicon.png?v=29" />
   <link rel="stylesheet" href="/styles.css" />
   <style>
     body {
@@ -51,9 +51,9 @@
 </head>
 <body>
   <div class="join-card">
-    <img src="/assets/logo.png" class="brand-logo-hero" alt="Open Speak" width="84" height="84" />
+    <img src="/assets/logo.png?v=29" class="brand-logo-hero" alt="Ricardinho Speak" width="84" height="84" />
     <div>
-      <h1>Open Speak</h1>
+      <h1>Ricardinho Speak</h1>
       <p id="join-subtitle" class="muted-text" style="margin-top: 6px;">Abrindo o aplicativo desktop...</p>
     </div>
 
@@ -61,7 +61,7 @@
 
     <div class="join-actions">
       <a id="btn-open-desktop" class="btn-primary btn-full" style="text-decoration: none; text-align: center;">
-        Abrir no Open Speak Desktop
+        Abrir no Ricardinho Speak Desktop
       </a>
       <a id="btn-open-web" class="btn-secondary btn-full" style="text-decoration: none; text-align: center;">
         Entrar pelo Navegador
@@ -70,7 +70,7 @@
 
     <a
       class="join-link-small"
-      href="https://github.com/rvandre13/open-speak/releases/latest/download/Open-Speak-Installer.exe"
+      href="https://github.com/rvandre13/open-speak/releases/latest/download/Ricardinho-Speak-Installer.exe"
     >
       Ainda não tem o app? Baixar Instalador Windows (.exe)
     </a>
@@ -123,7 +123,7 @@
       pill.style.borderColor = 'rgba(239, 68, 68, 0.45)';
       pill.classList.remove('hidden');
       btnDesktop.classList.add('hidden');
-      btnWeb.textContent = 'Abrir Open Speak mesmo assim';
+      btnWeb.textContent = 'Abrir Ricardinho Speak mesmo assim';
       btnWeb.href = '/';
     }
 
@@ -141,7 +141,9 @@
             return;
           }
           titleEl.textContent = data.server.name;
-          subtitleEl.textContent = 'Abrindo o aplicativo desktop...';
+          subtitleEl.textContent = data.server.description
+            ? `${data.server.description} — Abrindo o aplicativo desktop...`
+            : 'Abrindo o aplicativo desktop...';
           pill.textContent = `Servidor • ${data.server.memberCount} membros • ${data.server.onlineCount} online`;
           pill.classList.remove('hidden');
           launchNormal();

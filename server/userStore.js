@@ -126,14 +126,14 @@ export class UserStore {
     adminToken = '',
     inviteCode = '',
     bootstrapAdmin = null,
-    defaultServerName = 'Open Speak Server'
+    defaultServerName = 'Ricardinho Speak Server'
   } = {}) {
     this.databaseUrl = typeof databaseUrl === 'string' ? databaseUrl.trim() : '';
     this.filePath = filePath;
     this.adminToken = typeof adminToken === 'string' ? adminToken.trim() : '';
     this.inviteCode = typeof inviteCode === 'string' ? inviteCode.trim() : '';
     this.bootstrapAdmin = bootstrapAdmin;
-    this.defaultServerName = normalizeUsername(defaultServerName).slice(0, 32) || 'Open Speak Server';
+    this.defaultServerName = normalizeUsername(defaultServerName).slice(0, 32) || 'Ricardinho Speak Server';
     this.sessionSecret =
       sessionSecret ||
       crypto
@@ -198,6 +198,10 @@ export class UserStore {
           id TEXT PRIMARY KEY,
           name TEXT NOT NULL,
           icon TEXT NOT NULL DEFAULT '',
+          description TEXT NOT NULL DEFAULT '',
+          theme_color TEXT NOT NULL DEFAULT '',
+          welcome_message TEXT NOT NULL DEFAULT '',
+          max_users_per_channel INT NOT NULL DEFAULT 16,
           owner_username TEXT NOT NULL DEFAULT 'system',
           invite_code TEXT UNIQUE NOT NULL,
           afk_enabled BOOLEAN NOT NULL DEFAULT FALSE,
@@ -207,6 +211,18 @@ export class UserStore {
         );
       `);
 
+      await this.pool.query(`
+        ALTER TABLE openspeak_servers ADD COLUMN IF NOT EXISTS description TEXT NOT NULL DEFAULT '';
+      `);
+      await this.pool.query(`
+        ALTER TABLE openspeak_servers ADD COLUMN IF NOT EXISTS theme_color TEXT NOT NULL DEFAULT '';
+      `);
+      await this.pool.query(`
+        ALTER TABLE openspeak_servers ADD COLUMN IF NOT EXISTS welcome_message TEXT NOT NULL DEFAULT '';
+      `);
+      await this.pool.query(`
+        ALTER TABLE openspeak_servers ADD COLUMN IF NOT EXISTS max_users_per_channel INT NOT NULL DEFAULT 16;
+      `);
       await this.pool.query(`
         ALTER TABLE openspeak_servers ADD COLUMN IF NOT EXISTS afk_enabled BOOLEAN NOT NULL DEFAULT FALSE;
       `);
@@ -310,13 +326,17 @@ export class UserStore {
       }
 
       const srvRes = await this.pool.query(
-        'SELECT id, name, icon, owner_username, invite_code, afk_enabled, afk_timeout_minutes, afk_channel_id, created_at FROM openspeak_servers ORDER BY created_at ASC'
+        'SELECT id, name, icon, description, theme_color, welcome_message, max_users_per_channel, owner_username, invite_code, afk_enabled, afk_timeout_minutes, afk_channel_id, created_at FROM openspeak_servers ORDER BY created_at ASC'
       );
       for (const row of srvRes.rows) {
         this.servers.set(row.id, {
           id: row.id,
           name: row.name,
           icon: row.icon || '',
+          description: row.description || '',
+          themeColor: row.theme_color || '',
+          welcomeMessage: row.welcome_message || '',
+          maxUsersPerChannel: Math.max(2, Math.min(50, Number(row.max_users_per_channel) || 16)),
           ownerUsername: row.owner_username || 'system',
           inviteCode: row.invite_code,
           afkEnabled: Boolean(row.afk_enabled),
@@ -433,6 +453,10 @@ export class UserStore {
         id: DEFAULT_SERVER_ID,
         name: this.defaultServerName,
         icon: '',
+        description: '',
+        themeColor: '',
+        welcomeMessage: '',
+        maxUsersPerChannel: 16,
         ownerUsername: 'system',
         inviteCode: 'principal',
         afkEnabled: false,
@@ -811,6 +835,10 @@ export class UserStore {
           id: String(srv.id),
           name: String(srv.name),
           icon: String(srv.icon || ''),
+          description: String(srv.description || ''),
+          themeColor: String(srv.themeColor || ''),
+          welcomeMessage: String(srv.welcomeMessage || ''),
+          maxUsersPerChannel: Math.max(2, Math.min(50, Number(srv.maxUsersPerChannel) || 16)),
           ownerUsername: String(srv.ownerUsername || 'system'),
           inviteCode: String(srv.inviteCode || srv.id),
           afkEnabled: Boolean(srv.afkEnabled),
@@ -902,16 +930,22 @@ export class UserStore {
   async persistServer(srv) {
     if (this.pool) {
       await this.pool.query(
-        `INSERT INTO openspeak_servers (id, name, icon, owner_username, invite_code, afk_enabled, afk_timeout_minutes, afk_channel_id, created_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+        `INSERT INTO openspeak_servers (id, name, icon, description, theme_color, welcome_message, max_users_per_channel, owner_username, invite_code, afk_enabled, afk_timeout_minutes, afk_channel_id, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
          ON CONFLICT (id)
-         DO UPDATE SET name = EXCLUDED.name, icon = EXCLUDED.icon, invite_code = EXCLUDED.invite_code,
+         DO UPDATE SET name = EXCLUDED.name, icon = EXCLUDED.icon, description = EXCLUDED.description,
+                       theme_color = EXCLUDED.theme_color, welcome_message = EXCLUDED.welcome_message,
+                       max_users_per_channel = EXCLUDED.max_users_per_channel, invite_code = EXCLUDED.invite_code,
                        afk_enabled = EXCLUDED.afk_enabled, afk_timeout_minutes = EXCLUDED.afk_timeout_minutes,
                        afk_channel_id = EXCLUDED.afk_channel_id`,
         [
           srv.id,
           srv.name,
           srv.icon || '',
+          srv.description || '',
+          srv.themeColor || '',
+          srv.welcomeMessage || '',
+          Math.max(2, Math.min(50, Number(srv.maxUsersPerChannel) || 16)),
           srv.ownerUsername,
           srv.inviteCode,
           Boolean(srv.afkEnabled),
@@ -1231,6 +1265,10 @@ export class UserStore {
       id,
       name: cleanName,
       icon: normalizeUsername(icon).slice(0, 4),
+      description: '',
+      themeColor: '',
+      welcomeMessage: '',
+      maxUsersPerChannel: 16,
       ownerUsername: ownerAcc.username,
       inviteCode,
       afkEnabled: false,
@@ -1257,6 +1295,49 @@ export class UserStore {
       return { ok: false, code: 'INVALID_SERVER_NAME', error: 'Informe um nome válido (mín. 2 caracteres).' };
     }
     srv.name = clean;
+    await this.persistServer(srv);
+    return { ok: true, server: srv };
+  }
+
+  async updateServerProfile(
+    serverId,
+    { name, description, icon, themeColor, welcomeMessage, maxUsersPerChannel } = {}
+  ) {
+    const srv = this.servers.get(serverId);
+    if (!srv) {
+      return { ok: false, code: 'SERVER_NOT_FOUND', error: 'Servidor não encontrado.' };
+    }
+    if (typeof name === 'string') {
+      const cleanName = normalizeUsername(name).slice(0, 32);
+      if (cleanName.length < 2) {
+        return { ok: false, code: 'INVALID_SERVER_NAME', error: 'O nome do servidor deve ter entre 2 e 32 caracteres.' };
+      }
+      srv.name = cleanName;
+    }
+    if (typeof description === 'string') {
+      srv.description = normalizeUsername(description).slice(0, 140);
+    }
+    if (typeof icon === 'string') {
+      srv.icon = normalizeUsername(icon).slice(0, 4);
+    }
+    if (typeof themeColor === 'string') {
+      const trimmed = themeColor.trim();
+      srv.themeColor = /^#[0-9a-fA-F]{6}$/.test(trimmed) ? trimmed.toLowerCase() : '';
+    }
+    if (typeof welcomeMessage === 'string') {
+      srv.welcomeMessage = normalizeUsername(welcomeMessage).slice(0, 200);
+    }
+    if (maxUsersPerChannel !== undefined) {
+      const parsed = Math.round(Number(maxUsersPerChannel));
+      if (!Number.isFinite(parsed) || parsed < 2 || parsed > 50) {
+        return {
+          ok: false,
+          code: 'INVALID_MAX_USERS',
+          error: 'O limite de pessoas por sala deve estar entre 2 e 50.'
+        };
+      }
+      srv.maxUsersPerChannel = parsed;
+    }
     await this.persistServer(srv);
     return { ok: true, server: srv };
   }
@@ -1398,6 +1479,10 @@ export class UserStore {
         id: srv.id,
         name: srv.name,
         icon: srv.icon || '',
+        description: srv.description || '',
+        themeColor: srv.themeColor || '',
+        welcomeMessage: srv.welcomeMessage || '',
+        maxUsersPerChannel: Math.max(2, Math.min(50, Number(srv.maxUsersPerChannel) || 16)),
         ownerUsername: srv.ownerUsername,
         inviteCode: srv.inviteCode,
         afkEnabled: Boolean(srv.afkEnabled),

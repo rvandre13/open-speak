@@ -8,6 +8,6 @@ services:
     healthCheckPath: /api/health
     envVars:
       - key: SERVER_NAME
-        value: Open Speak Server
+        value: Ricardinho Speak Server
       - key: ADMIN_TOKEN
         generateValue: true
