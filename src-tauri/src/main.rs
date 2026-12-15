@@ -1,11 +1,15 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod native_capture;
+
+use native_capture::{CaptureSourceInfo, NativeCaptureState};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{
+    ipc::{Channel, InvokeResponseBody},
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Emitter, Manager, State, WindowEvent,
@@ -701,6 +705,56 @@ async fn check_for_updates(app: AppHandle, silent: Option<bool>) -> Result<Strin
     run_auto_update(app, silent.unwrap_or(false)).await
 }
 
+#[tauri::command]
+async fn list_capture_sources() -> Result<Vec<CaptureSourceInfo>, String> {
+    tauri::async_runtime::spawn_blocking(native_capture::list_sources_blocking)
+        .await
+        .map_err(|e| format!("Falha ao listar telas e aplicativos: {}", e))?
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+fn start_native_screen_capture(
+    capture_state: State<'_, NativeCaptureState>,
+    kind: String,
+    source_id: u32,
+    width: u32,
+    height: u32,
+    fps: u32,
+    capture_audio: bool,
+    target_pid: u32,
+    on_video: Channel<InvokeResponseBody>,
+    on_audio: Channel<InvokeResponseBody>,
+) -> Result<(), String> {
+    native_capture::start_capture_session(
+        &capture_state,
+        kind,
+        source_id,
+        width,
+        height,
+        fps,
+        capture_audio,
+        target_pid,
+        on_video,
+        on_audio,
+    )
+}
+
+#[tauri::command]
+fn update_native_screen_capture(
+    capture_state: State<'_, NativeCaptureState>,
+    width: u32,
+    height: u32,
+    fps: u32,
+) -> bool {
+    capture_state.update_quality(width, height, fps)
+}
+
+#[tauri::command]
+fn stop_native_screen_capture(capture_state: State<'_, NativeCaptureState>) {
+    capture_state.stop_active();
+}
+
 fn show_main_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.unminimize();
@@ -710,6 +764,9 @@ fn show_main_window(app: &AppHandle) {
 }
 
 fn graceful_exit(app: &AppHandle) {
+    if let Some(cap) = app.try_state::<NativeCaptureState>() {
+        cap.stop_active();
+    }
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.hide();
     }
@@ -730,6 +787,7 @@ fn main() {
         .manage(PendingDeepLink(Mutex::new(initial_deep_link)))
         .manage(MouseShortcutsState(Arc::clone(&mouse_shortcuts)))
         .manage(CpuMonitorState(Mutex::new(TelemetryMonitor::default())))
+        .manage(NativeCaptureState::default())
         // Instância única + deep-link openspeak:// quando o app já está aberto
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             if let Some(url) = extract_deep_link(&args) {
@@ -750,7 +808,11 @@ fn main() {
             set_global_shortcuts,
             get_system_telemetry,
             check_for_updates,
-            take_pending_deep_link
+            take_pending_deep_link,
+            list_capture_sources,
+            start_native_screen_capture,
+            update_native_screen_capture,
+            stop_native_screen_capture
         ])
         .setup(move |app| {
             start_mouse_shortcut_watcher(app.handle().clone(), Arc::clone(&mouse_shortcuts));

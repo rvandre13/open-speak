@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Ricardinho Speak — Voz Superleve para Jogos</title>
   <link rel="icon" type="image/png" href="/assets/favicon.png?v=29" />
-  <link rel="stylesheet" href="/styles.css?v=29" />
+  <link rel="stylesheet" href="/styles.css?v=30" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -254,7 +254,7 @@
         <span id="telemetry-cpu" class="telemetry-item" title="Uso de CPU do sistema">CPU: --%</span>
         <span id="telemetry-ram" class="telemetry-item" title="Uso de Memória RAM">RAM: --</span>
       </div>
-      <span class="telemetry-brand">Ricardinho Speak v2.9.0</span>
+      <span class="telemetry-brand">Ricardinho Speak v3.0.0</span>
     </footer>
   </div>
 
@@ -886,7 +886,7 @@
           </div>
           <div class="row-between">
             <span class="muted-text">Versão</span>
-            <span class="mono-badge">v2.9.0</span>
+            <span class="mono-badge">v3.0.0</span>
           </div>
         </div>
 
@@ -1103,69 +1103,91 @@
     </div>
   </div>
 
-  <!-- Modal: Compartilhar Tela (Qualidade e FPS) -->
+  <!-- Modal: Compartilhar Tela (Seletor Nativo Estilo Discord + Qualidade e FPS) -->
   <div id="modal-screen-share" class="modal-backdrop hidden">
-    <div class="modal-card">
+    <div class="modal-card modal-wide">
       <div class="modal-header">
-        <h3 id="screen-share-modal-title">Compartilhar Tela (Live)</h3>
+        <div class="row-gap">
+          <h3 id="screen-share-modal-title">Compartilhar Tela (Live)</h3>
+          <span id="screen-native-badge" class="mono-badge hidden">Nativo • Sem Eco da Call</span>
+        </div>
         <button class="btn-close" data-close-modal="modal-screen-share" aria-label="Fechar">&times;</button>
       </div>
       <form id="form-screen-share" class="form-stack">
-        <p class="hint-text">
-          Transmissão <strong>P2P direta sob demanda</strong>: zero peso no PC quando desligada e só envia vídeo para quem clicar em <strong>Assistir</strong> na sala (não sobrecarrega o servidor).
-        </p>
-
-        <div class="field">
-          <span>Resolução</span>
-          <div id="screen-res-group" class="segmented-grid">
-            <button type="button" class="seg-btn" data-screen-res="480p">
-              <strong>480p</strong>
-              <small>Ultra leve</small>
-            </button>
-            <button type="button" class="seg-btn active" data-screen-res="720p">
-              <strong>720p HD</strong>
-              <small>Recomendado</small>
-            </button>
-            <button type="button" class="seg-btn" data-screen-res="1080p">
-              <strong>1080p FHD</strong>
-              <small>Alta definição</small>
-            </button>
+        <!-- Seletor nativo estilo Discord (Desktop Windows) -->
+        <div id="native-picker-section" class="form-stack hidden">
+          <div class="row-between">
+            <div class="segmented-control" style="max-width: 310px;">
+              <button type="button" class="seg-btn active" data-source-tab="window">Aplicativos / Jogos</button>
+              <button type="button" class="seg-btn" data-source-tab="monitor">Telas</button>
+            </div>
+            <button type="button" id="btn-refresh-sources" class="btn-ghost btn-sm" title="Atualizar lista de janelas e monitores">↻ Atualizar</button>
+          </div>
+          <div id="screen-sources-grid" class="screen-sources-grid">
+            <p class="muted-text" style="grid-column: 1 / -1; text-align: center; padding: 18px 0;">Carregando aplicativos e telas...</p>
           </div>
         </div>
 
-        <div class="field">
-          <span>Taxa de quadros (FPS)</span>
-          <div id="screen-fps-group" class="segmented-grid">
-            <button type="button" class="seg-btn" data-screen-fps="15">
-              <strong>15 FPS</strong>
-              <small>Texto / Leve</small>
-            </button>
-            <button type="button" class="seg-btn active" data-screen-fps="30">
-              <strong>30 FPS</strong>
-              <small>Padrão</small>
-            </button>
-            <button type="button" class="seg-btn" data-screen-fps="60">
-              <strong>60 FPS</strong>
-              <small>Jogos fluidos</small>
-            </button>
+        <p id="screen-web-hint" class="hint-text">
+          Transmissão <strong>P2P direta sob demanda</strong>: zero peso no PC quando desligada e só envia vídeo para quem clicar em <strong>Assistir</strong> na sala (não sobrecarrega o servidor).
+        </p>
+
+        <div class="grid-2">
+          <div class="field">
+            <span>Resolução</span>
+            <div id="screen-res-group" class="segmented-grid">
+              <button type="button" class="seg-btn" data-screen-res="480p">
+                <strong>480p</strong>
+                <small>Leve</small>
+              </button>
+              <button type="button" class="seg-btn active" data-screen-res="720p">
+                <strong>720p HD</strong>
+                <small>Ideal</small>
+              </button>
+              <button type="button" class="seg-btn" data-screen-res="1080p">
+                <strong>1080p</strong>
+                <small>Full HD</small>
+              </button>
+            </div>
+          </div>
+
+          <div class="field">
+            <span>Taxa de quadros (FPS)</span>
+            <div id="screen-fps-group" class="segmented-grid">
+              <button type="button" class="seg-btn" data-screen-fps="15">
+                <strong>15 FPS</strong>
+                <small>Desktop</small>
+              </button>
+              <button type="button" class="seg-btn active" data-screen-fps="30">
+                <strong>30 FPS</strong>
+                <small>Padrão</small>
+              </button>
+              <button type="button" class="seg-btn" data-screen-fps="60">
+                <strong>60 FPS</strong>
+                <small>Fluido</small>
+              </button>
+            </div>
           </div>
         </div>
 
         <label id="screen-audio-field" class="checkbox-row">
           <input id="check-screen-audio" type="checkbox" checked />
-          <span>Compartilhar áudio da tela / jogo (quando disponível)</span>
+          <span id="screen-audio-label">Compartilhar áudio da tela / jogo (excluindo vozes da call automaticamente)</span>
         </label>
 
         <div class="panel-box">
           <div class="row-between">
-            <span class="muted-text" style="font-size: 12px;">Estimativa por espectador</span>
-            <span id="screen-quality-hint" class="mono-badge">~2.2 Mbps • P2P direto</span>
+            <span class="muted-text" style="font-size: 12px;">Estimativa por espectador (H.264 nítido desde o 1º frame)</span>
+            <span id="screen-quality-hint" class="mono-badge">~2.8 Mbps • P2P direto</span>
           </div>
         </div>
 
-        <div class="modal-actions">
-          <button type="button" class="btn-secondary" data-close-modal="modal-screen-share">Cancelar</button>
-          <button type="submit" id="btn-start-screen-submit" class="btn-primary">Escolher tela e iniciar</button>
+        <div class="modal-actions" style="justify-content: space-between;">
+          <button type="button" id="btn-fallback-browser-picker" class="btn-ghost btn-sm hidden" title="Usar o seletor padrão do Windows/Navegador se preferir">Usar seletor do sistema</button>
+          <div class="row-gap" style="margin-left: auto;">
+            <button type="button" class="btn-secondary" data-close-modal="modal-screen-share">Cancelar</button>
+            <button type="submit" id="btn-start-screen-submit" class="btn-primary">Transmitir Agora</button>
+          </div>
         </div>
       </form>
     </div>
@@ -1177,6 +1199,6 @@
   <!-- Toast de Notificação -->
   <div id="toast" class="toast hidden" role="status"></div>
 
-  <script type="module" src="/js/app.js?v=29"></script>
+  <script type="module" src="/js/app.js?v=30"></script>
 </body>
 </html>

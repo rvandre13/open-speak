@@ -9,6 +9,11 @@
 
 ---
 
+## Concluído (`v3.0.0`)
+- [x] **Seletor Nativo de Live Estilo Discord (Desktop Windows):** modal dedicado com abas **`Aplicativos / Jogos`** e **`Telas`** mostrando miniaturas ao vivo em Rust (`xcap`), sem precisar abrir a janela padrão do navegador (com botão opcional de fallback se quiser).
+- [x] **Áudio da Live SEM ECO da Call (WASAPI Process Loopback nativo):** ao compartilhar um **Aplicativo/Jogo**, captura exclusivamente o som daquele jogo (`INCLUDE_TARGET_PROCESS_TREE`); ao compartilhar **Tela inteira**, captura todo o som do PC excluindo automaticamente o processo do Ricardinho Speak (`EXCLUDE_TARGET_PROCESS_TREE`), eliminando 100% do eco das vozes dos colegas na live!
+- [x] **Nitidez instantânea desde o 1º frame:** priorização de codec **H.264** acelerado por GPU, `degradationPreference: 'maintain-resolution'` (nunca derruba para 240p/360p ao iniciar) e injeção de `x-google-start-bitrate`/`min`/`max` + `b=AS:` no SDP para acabar com a imagem borrada no começo da live.
+
 ## Concluído (`v2.9.0`)
 - [x] **Rebranding completo para Ricardinho Speak + nova identidade visual:** nome atualizado em todo o app Web, Desktop, bandeja do sistema, `/join` e instalador Windows (`Ricardinho-Speak-Installer.exe`), junto com todos os novos ícones PNG e `.ico` multi-resolução (incluindo o instalador NSIS/MSI).
 - [x] **Página completa de Edição dos Dados do Servidor (`Servidor & Config.` + botão `✎ Editar Servidor`):** edição ao vivo com prévia visual de **Nome**, **Sigla/Emoji do ícone**, **Cor personalizada do tema**, **Descrição** (exibida na barra do grupo e na página de convite), **Mensagem de boas-vindas** e **Limite de pessoas por sala** (`2` a `50`), além da **Sala AFK Automática**, tudo salvo no PostgreSQL/JSON e sincronizado em tempo real para todos os membros.

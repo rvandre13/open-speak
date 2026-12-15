@@ -1,5 +1,5 @@
 import { AudioEngine } from './audio.js?v=27';
-import { RtcManager } from './rtc.js?v=26';
+import { RtcManager } from './rtc.js?v=30';
 
 const PREFS_KEY = 'openspeak_prefs_v1';
 const AUDIO_MIGRATION_VERSION = 4;
@@ -351,10 +351,17 @@ const el = {
 
   modalScreenShare: document.getElementById('modal-screen-share'),
   screenShareModalTitle: document.getElementById('screen-share-modal-title'),
+  screenNativeBadge: document.getElementById('screen-native-badge'),
+  nativePickerSection: document.getElementById('native-picker-section'),
+  screenSourcesGrid: document.getElementById('screen-sources-grid'),
+  btnRefreshSources: document.getElementById('btn-refresh-sources'),
+  screenWebHint: document.getElementById('screen-web-hint'),
   formScreenShare: document.getElementById('form-screen-share'),
   screenAudioField: document.getElementById('screen-audio-field'),
+  screenAudioLabel: document.getElementById('screen-audio-label'),
   checkScreenAudio: document.getElementById('check-screen-audio'),
   screenQualityHint: document.getElementById('screen-quality-hint'),
+  btnFallbackBrowserPicker: document.getElementById('btn-fallback-browser-picker'),
   btnStartScreenSubmit: document.getElementById('btn-start-screen-submit'),
 
   activeChannelName: document.getElementById('active-channel-name'),
@@ -629,6 +636,12 @@ const state = {
   watchingStreamerId: null,
   watchingStream: null,
   screenModalEditMode: false,
+  nativeCaptureActive: false,
+  nativeCaptureAudioCtx: null,
+  nativeCaptureCanvas: null,
+  nativeSources: [],
+  nativeSourceTab: 'window', // 'window' | 'monitor'
+  selectedNativeSource: null,
   draggingChannel: null,
   accounts: [],
   accountSearch: '',
@@ -4296,26 +4309,150 @@ const SCREEN_RES_MAP = {
 };
 
 const SCREEN_BITRATE_MAP = {
-  '480p': { 15: 650_000, 30: 1_000_000, 60: 1_500_000 },
-  '720p': { 15: 1_300_000, 30: 2_200_000, 60: 3_200_000 },
-  '1080p': { 15: 2_400_000, 30: 4_000_000, 60: 5_800_000 }
+  '480p': { 15: 900_000, 30: 1_300_000, 60: 1_900_000 },
+  '720p': { 15: 1_700_000, 30: 2_800_000, 60: 4_000_000 },
+  '1080p': { 15: 3_000_000, 30: 4_800_000, 60: 7_000_000 }
 };
+
+function supportsNativeDesktopCapture() {
+  return Boolean(IS_TAURI && window.__TAURI__?.core?.invoke && window.__TAURI__?.core?.Channel);
+}
 
 function getScreenPreset(resolution = '720p', fps = 30) {
   const resKey = SCREEN_RES_MAP[resolution] ? resolution : '720p';
   const fpsNum = [15, 30, 60].includes(Number(fps)) ? Number(fps) : 30;
   const dims = SCREEN_RES_MAP[resKey];
-  const maxBitrate = SCREEN_BITRATE_MAP[resKey][fpsNum] || 2_200_000;
+  const maxBitrate = SCREEN_BITRATE_MAP[resKey][fpsNum] || 2_800_000;
   return { resolution: resKey, fps: fpsNum, width: dims.width, height: dims.height, maxBitrate };
 }
 
+function renderNativeSourcesGrid() {
+  if (!el.screenSourcesGrid) return;
+  el.screenSourcesGrid.replaceChildren();
+
+  const items = state.nativeSources.filter((s) => s.kind === state.nativeSourceTab);
+  if (items.length === 0) {
+    const empty = document.createElement('p');
+    empty.className = 'muted-text';
+    empty.style.gridColumn = '1 / -1';
+    empty.style.textAlign = 'center';
+    empty.style.padding = '18px 0';
+    empty.textContent =
+      state.nativeSourceTab === 'window'
+        ? 'Nenhum aplicativo/jogo aberto encontrado (janelas minimizadas não aparecem). Tente a aba Telas ou clique em Atualizar.'
+        : 'Nenhuma tela detectada.';
+    el.screenSourcesGrid.appendChild(empty);
+    return;
+  }
+
+  // Garante um item selecionado por padrão na aba atual
+  if (
+    !state.selectedNativeSource ||
+    !items.some((i) => i.id === state.selectedNativeSource.id && i.kind === state.selectedNativeSource.kind)
+  ) {
+    state.selectedNativeSource = items.find((i) => i.is_primary) || items[0];
+  }
+
+  for (const src of items) {
+    const isSel =
+      state.selectedNativeSource &&
+      state.selectedNativeSource.id === src.id &&
+      state.selectedNativeSource.kind === src.kind;
+
+    const card = document.createElement('button');
+    card.type = 'button';
+    card.className = `screen-source-card${isSel ? ' selected' : ''}`;
+
+    const thumbWrap = document.createElement('div');
+    thumbWrap.className = 'screen-source-thumb-wrap';
+    if (src.thumbnail) {
+      const img = document.createElement('img');
+      img.className = 'screen-source-thumb';
+      img.src = src.thumbnail;
+      img.alt = src.title;
+      thumbWrap.appendChild(img);
+    }
+    const resTag = document.createElement('span');
+    resTag.className = 'screen-source-res';
+    resTag.textContent = `${src.width}×${src.height}`;
+    thumbWrap.appendChild(resTag);
+
+    const meta = document.createElement('div');
+    meta.className = 'screen-source-meta';
+    const titleEl = document.createElement('span');
+    titleEl.className = 'screen-source-title';
+    titleEl.textContent = src.title;
+    titleEl.title = src.title;
+    const subEl = document.createElement('span');
+    subEl.className = 'screen-source-sub';
+    subEl.textContent = src.app_name || '';
+    meta.append(titleEl, subEl);
+
+    card.append(thumbWrap, meta);
+    card.addEventListener('click', () => {
+      state.selectedNativeSource = src;
+      renderNativeSourcesGrid();
+      syncScreenModalUi();
+    });
+    el.screenSourcesGrid.appendChild(card);
+  }
+}
+
+async function refreshNativeCaptureSources() {
+  if (!supportsNativeDesktopCapture()) return;
+  if (el.screenSourcesGrid) {
+    el.screenSourcesGrid.replaceChildren();
+    const loading = document.createElement('p');
+    loading.className = 'muted-text';
+    loading.style.gridColumn = '1 / -1';
+    loading.style.textAlign = 'center';
+    loading.style.padding = '22px 0';
+    loading.textContent = 'Capturando prévia das telas e jogos abertos...';
+    el.screenSourcesGrid.appendChild(loading);
+  }
+  try {
+    const list = await window.__TAURI__.core.invoke('list_capture_sources');
+    state.nativeSources = Array.isArray(list) ? list : [];
+    const hasWindows = state.nativeSources.some((s) => s.kind === 'window');
+    if (state.nativeSourceTab === 'window' && !hasWindows) {
+      state.nativeSourceTab = 'monitor';
+    }
+    renderNativeSourcesGrid();
+    syncScreenModalUi();
+  } catch (err) {
+    console.warn('Falha ao listar fontes nativas:', err);
+    state.nativeSources = [];
+    renderNativeSourcesGrid();
+  }
+}
+
 function syncScreenModalUi() {
+  const useNativePicker = supportsNativeDesktopCapture() && !state.screenModalEditMode;
   document.querySelectorAll('[data-screen-res]').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.screenRes === state.screenResolution);
   });
   document.querySelectorAll('[data-screen-fps]').forEach((btn) => {
     btn.classList.toggle('active', Number(btn.dataset.screenFps) === Number(state.screenFps));
   });
+  document.querySelectorAll('[data-source-tab]').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.sourceTab === state.nativeSourceTab);
+  });
+
+  el.nativePickerSection?.classList.toggle('hidden', !useNativePicker);
+  el.screenNativeBadge?.classList.toggle('hidden', !supportsNativeDesktopCapture());
+  el.screenWebHint?.classList.toggle('hidden', useNativePicker);
+  el.btnFallbackBrowserPicker?.classList.toggle('hidden', !useNativePicker);
+
+  if (el.screenAudioLabel) {
+    if (useNativePicker && state.selectedNativeSource?.kind === 'window') {
+      el.screenAudioLabel.textContent = `Capturar APENAS o áudio de "${state.selectedNativeSource.title}" (zero eco da call)`;
+    } else if (useNativePicker) {
+      el.screenAudioLabel.textContent = 'Capturar áudio do PC excluindo a voz da call automaticamente (WASAPI)';
+    } else {
+      el.screenAudioLabel.textContent = 'Compartilhar áudio da tela / jogo (quando disponível)';
+    }
+  }
+
   const preset = getScreenPreset(state.screenResolution, state.screenFps);
   const mbps = (preset.maxBitrate / 1_000_000).toFixed(1);
   if (el.screenQualityHint) {
@@ -4329,7 +4466,9 @@ function syncScreenModalUi() {
   if (el.btnStartScreenSubmit) {
     el.btnStartScreenSubmit.textContent = state.screenModalEditMode
       ? 'Aplicar qualidade agora'
-      : 'Escolher tela e iniciar';
+      : useNativePicker
+        ? 'Transmitir Agora'
+        : 'Escolher tela e iniciar';
   }
   if (el.screenAudioField) {
     el.screenAudioField.classList.toggle('hidden', state.screenModalEditMode);
@@ -4343,6 +4482,9 @@ function openScreenShareModal(editMode = false) {
   }
   syncScreenModalUi();
   openModal('modal-screen-share');
+  if (!editMode && supportsNativeDesktopCapture()) {
+    refreshNativeCaptureSources();
+  }
 }
 
 function getCurrentChannelLiveUsers() {
@@ -4450,7 +4592,170 @@ function renderScreenStage() {
   el.screenStage.classList.add('hidden');
 }
 
-async function startScreenShare() {
+async function startNativeDesktopScreenShare() {
+  if (!state.connected || !state.currentChannelId) {
+    showToast('Entre em uma sala de voz primeiro.', true);
+    return;
+  }
+  const source = state.selectedNativeSource;
+  if (!source) {
+    showToast('Selecione um aplicativo ou tela primeiro.', true);
+    return;
+  }
+
+  const preset = getScreenPreset(state.screenResolution, state.screenFps);
+  const wantAudio = Boolean(el.checkScreenAudio?.checked);
+  state.screenHasAudio = wantAudio;
+
+  const { Channel, invoke } = window.__TAURI__.core;
+
+  // Canvas oculto para converter frames JPEG nativos em MediaStreamTrack WebRTC (H.264)
+  const canvas = document.createElement('canvas');
+  canvas.width = preset.width;
+  canvas.height = preset.height;
+  const ctx2d = canvas.getContext('2d', { alpha: false, desynchronized: true });
+  ctx2d.fillStyle = '#000';
+  ctx2d.fillRect(0, 0, canvas.width, canvas.height);
+
+  const canvasStream = canvas.captureStream(preset.fps);
+  const videoTrack = canvasStream.getVideoTracks()[0];
+  if (!videoTrack) {
+    showToast('Falha ao inicializar fluxo de vídeo.', true);
+    return;
+  }
+  try {
+    if ('contentHint' in videoTrack) {
+      videoTrack.contentHint = preset.fps >= 30 ? 'motion' : 'detail';
+    }
+  } catch {}
+
+  // Áudio WASAPI Process Loopback (excluindo o Ricardinho Speak -> ZERO eco da call!)
+  let screenAudioTrack = null;
+  let screenAudioCtx = null;
+  let workletNode = null;
+  if (wantAudio) {
+    try {
+      screenAudioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 48000 });
+      if (screenAudioCtx.state === 'suspended') {
+        await screenAudioCtx.resume();
+      }
+      await screenAudioCtx.audioWorklet.addModule('/js/screenAudioWorklet.js?v=30');
+      workletNode = new AudioWorkletNode(screenAudioCtx, 'screen-loopback-processor', {
+        numberOfInputs: 0,
+        numberOfOutputs: 1,
+        outputChannelCount: [2]
+      });
+      const dest = screenAudioCtx.createMediaStreamDestination();
+      workletNode.connect(dest);
+      screenAudioTrack = dest.stream.getAudioTracks()[0] || null;
+    } catch (err) {
+      console.warn('Aviso ao iniciar AudioWorklet WASAPI:', err);
+      if (screenAudioCtx) {
+        screenAudioCtx.close().catch(() => {});
+        screenAudioCtx = null;
+      }
+      workletNode = null;
+    }
+  }
+
+  let decoding = false;
+  let pendingJpeg = null;
+  const processJpegBuffer = async (buf) => {
+    if (!state.nativeCaptureActive) return;
+    decoding = true;
+    try {
+      const blob = new Blob([buf], { type: 'image/jpeg' });
+      const bitmap = await createImageBitmap(blob);
+      if (state.nativeCaptureActive) {
+        if (canvas.width !== bitmap.width || canvas.height !== bitmap.height) {
+          canvas.width = bitmap.width;
+          canvas.height = bitmap.height;
+        }
+        ctx2d.drawImage(bitmap, 0, 0);
+      }
+      bitmap.close();
+    } catch {}
+    decoding = false;
+    if (pendingJpeg && state.nativeCaptureActive) {
+      const next = pendingJpeg;
+      pendingJpeg = null;
+      processJpegBuffer(next);
+    }
+  };
+
+  const onVideo = new Channel();
+  onVideo.onmessage = (buf) => {
+    if (!state.nativeCaptureActive || !(buf instanceof ArrayBuffer)) return;
+    if (decoding) {
+      pendingJpeg = buf;
+    } else {
+      processJpegBuffer(buf);
+    }
+  };
+
+  const onAudio = new Channel();
+  onAudio.onmessage = (buf) => {
+    if (!state.nativeCaptureActive || !workletNode || !(buf instanceof ArrayBuffer)) return;
+    try {
+      workletNode.port.postMessage(buf, [buf]);
+    } catch {}
+  };
+
+  stopWatchingScreen({ notifyServer: true, silent: true });
+  state.nativeCaptureActive = true;
+  state.nativeCaptureCanvas = canvas;
+  state.nativeCaptureAudioCtx = screenAudioCtx;
+
+  try {
+    await invoke('start_native_screen_capture', {
+      kind: source.kind,
+      sourceId: source.id,
+      width: preset.width,
+      height: preset.height,
+      fps: preset.fps,
+      captureAudio: Boolean(wantAudio && screenAudioTrack),
+      targetPid: source.pid || 0,
+      onVideo,
+      onAudio
+    });
+  } catch (err) {
+    state.nativeCaptureActive = false;
+    videoTrack.stop();
+    if (screenAudioTrack) screenAudioTrack.stop();
+    if (screenAudioCtx) screenAudioCtx.close().catch(() => {});
+    state.nativeCaptureAudioCtx = null;
+    state.nativeCaptureCanvas = null;
+    showToast(`Erro na captura nativa: ${err}`, true);
+    return;
+  }
+
+  const combinedStream = new MediaStream(
+    screenAudioTrack ? [videoTrack, screenAudioTrack] : [videoTrack]
+  );
+
+  state.screenStream = combinedStream;
+  state.screenSharing = true;
+  state.screenWatchers.clear();
+  state.screenHasAudio = Boolean(screenAudioTrack);
+
+  closeModal('modal-screen-share');
+  sendWs({
+    type: 'screen-share-state',
+    active: true,
+    resolution: preset.resolution,
+    fps: preset.fps,
+    hasAudio: state.screenHasAudio
+  });
+  syncVoiceButtons();
+  renderScreenStage();
+  showToast(
+    `Live nativa iniciada: ${source.title} (${preset.resolution} • ${preset.fps} FPS${
+      state.screenHasAudio ? ' • Sem eco da call' : ''
+    })!`
+  );
+}
+
+async function startBrowserScreenShare() {
   if (!state.connected || !state.currentChannelId) {
     showToast('Entre em uma sala de voz primeiro.', true);
     return;
@@ -4501,6 +4806,7 @@ async function startScreenShare() {
 
   stopWatchingScreen({ notifyServer: true, silent: true });
 
+  state.nativeCaptureActive = false;
   state.screenStream = stream;
   state.screenSharing = true;
   state.screenWatchers.clear();
@@ -4522,19 +4828,31 @@ async function startScreenShare() {
 async function applyLiveQualityChange() {
   if (!state.screenSharing || !state.screenStream) return;
   const preset = getScreenPreset(state.screenResolution, state.screenFps);
-  const videoTrack = state.screenStream.getVideoTracks()[0];
-  if (videoTrack) {
+  if (state.nativeCaptureActive && supportsNativeDesktopCapture()) {
     try {
-      await videoTrack.applyConstraints({
-        width: { ideal: preset.width, max: preset.width },
-        height: { ideal: preset.height, max: preset.height },
-        frameRate: { ideal: preset.fps, max: preset.fps }
+      await window.__TAURI__.core.invoke('update_native_screen_capture', {
+        width: preset.width,
+        height: preset.height,
+        fps: preset.fps
       });
-      if ('contentHint' in videoTrack) {
-        videoTrack.contentHint = preset.fps >= 30 ? 'motion' : 'detail';
-      }
     } catch (err) {
-      console.warn('Aviso ao ajustar constraints da tela:', err);
+      console.warn('Aviso ao atualizar qualidade nativa:', err);
+    }
+  } else {
+    const videoTrack = state.screenStream.getVideoTracks()[0];
+    if (videoTrack) {
+      try {
+        await videoTrack.applyConstraints({
+          width: { ideal: preset.width, max: preset.width },
+          height: { ideal: preset.height, max: preset.height },
+          frameRate: { ideal: preset.fps, max: preset.fps }
+        });
+        if ('contentHint' in videoTrack) {
+          videoTrack.contentHint = preset.fps >= 30 ? 'motion' : 'detail';
+        }
+      } catch (err) {
+        console.warn('Aviso ao ajustar constraints da tela:', err);
+      }
     }
   }
   await rtc.updateScreenEncoding({
@@ -4555,9 +4873,20 @@ async function applyLiveQualityChange() {
 }
 
 function stopScreenShare({ notifyServer = true, silent = false } = {}) {
-  const wasSharing = state.screenSharing || Boolean(state.screenStream);
+  const wasSharing = state.screenSharing || Boolean(state.screenStream) || state.nativeCaptureActive;
+  const wasNative = state.nativeCaptureActive;
   state.screenSharing = false;
+  state.nativeCaptureActive = false;
   state.screenWatchers.clear();
+
+  if (wasNative && supportsNativeDesktopCapture()) {
+    window.__TAURI__.core.invoke('stop_native_screen_capture').catch(() => {});
+  }
+  if (state.nativeCaptureAudioCtx) {
+    state.nativeCaptureAudioCtx.close().catch(() => {});
+    state.nativeCaptureAudioCtx = null;
+  }
+  state.nativeCaptureCanvas = null;
 
   if (state.screenStream) {
     for (const track of state.screenStream.getTracks()) {
@@ -4638,12 +4967,30 @@ document.querySelectorAll('[data-screen-fps]').forEach((btn) => {
   });
 });
 
+document.querySelectorAll('[data-source-tab]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    state.nativeSourceTab = btn.dataset.sourceTab || 'window';
+    renderNativeSourcesGrid();
+    syncScreenModalUi();
+  });
+});
+
+el.btnRefreshSources?.addEventListener('click', () => {
+  refreshNativeCaptureSources();
+});
+
+el.btnFallbackBrowserPicker?.addEventListener('click', async () => {
+  await startBrowserScreenShare();
+});
+
 el.formScreenShare?.addEventListener('submit', async (e) => {
   e.preventDefault();
   if (state.screenModalEditMode && state.screenSharing) {
     await applyLiveQualityChange();
+  } else if (supportsNativeDesktopCapture()) {
+    await startNativeDesktopScreenShare();
   } else {
-    await startScreenShare();
+    await startBrowserScreenShare();
   }
 });
 

@@ -53,6 +53,147 @@ function optimizeOpusSdp(sdp) {
   return updated.join('\r\n');
 }
 
+function optimizeVideoSdp(sdp, videoBitrate = null) {
+  if (!sdp || typeof sdp !== 'string') return sdp;
+  const lines = sdp.split('\r\n');
+  const videoIdx = lines.findIndex((l) => l.startsWith('m=video '));
+  if (videoIdx === -1) return sdp;
+
+  let videoEnd = lines.length;
+  for (let i = videoIdx + 1; i < lines.length; i++) {
+    if (lines[i].startsWith('m=')) {
+      videoEnd = i;
+      break;
+    }
+  }
+
+  const maxKbps = Math.max(
+    600,
+    Math.round((Number(videoBitrate?.maxBitrate) || 2_800_000) / 1000)
+  );
+  const startKbps = Math.max(
+    500,
+    Math.min(maxKbps, Math.round(maxKbps * 0.78))
+  );
+  const minKbps = Math.max(
+    400,
+    Math.min(startKbps, Math.round(maxKbps * 0.42))
+  );
+
+  // Coleta codecs de vídeo para priorizar H.264 (hardware GPU) > VP9 > VP8
+  const codecByPt = new Map();
+  const rtxByApt = new Map();
+  for (let i = videoIdx + 1; i < videoEnd; i++) {
+    const rtpmap = lines[i].match(/^a=rtpmap:(\d+)\s+([a-zA-Z0-9_-]+)\//);
+    if (rtpmap) {
+      codecByPt.set(rtpmap[1], rtpmap[2].toUpperCase());
+    }
+    const fmtpApt = lines[i].match(/^a=fmtp:(\d+)\s+apt=(\d+)/);
+    if (fmtpApt) {
+      rtxByApt.set(fmtpApt[2], fmtpApt[1]);
+    }
+  }
+
+  // Reordena m=video colocando H264 primeiro, depois VP9, depois demais
+  const mParts = lines[videoIdx].split(' ');
+  if (mParts.length > 3) {
+    const header = mParts.slice(0, 3);
+    const pts = mParts.slice(3);
+    const h264Pts = [];
+    const vp9Pts = [];
+    const otherPts = [];
+    const used = new Set();
+
+    const pushWithRtx = (arr, pt) => {
+      if (used.has(pt)) return;
+      used.add(pt);
+      arr.push(pt);
+      const rtx = rtxByApt.get(pt);
+      if (rtx && pts.includes(rtx) && !used.has(rtx)) {
+        used.add(rtx);
+        arr.push(rtx);
+      }
+    };
+
+    for (const pt of pts) {
+      if (codecByPt.get(pt) === 'H264') pushWithRtx(h264Pts, pt);
+    }
+    for (const pt of pts) {
+      if (codecByPt.get(pt) === 'VP9') pushWithRtx(vp9Pts, pt);
+    }
+    for (const pt of pts) {
+      if (!used.has(pt)) otherPts.push(pt);
+    }
+    lines[videoIdx] = [...header, ...h264Pts, ...vp9Pts, ...otherPts].join(' ');
+  }
+
+  // Injeta x-google-start-bitrate / min / max nos codecs principais para imagem NÍTIDA já no 1º frame!
+  const targetPts = new Set();
+  for (const [pt, name] of codecByPt.entries()) {
+    if (name === 'H264' || name === 'VP9' || name === 'VP8') {
+      targetPts.add(pt);
+    }
+  }
+
+  const foundFmtp = new Set();
+  for (let i = videoIdx + 1; i < videoEnd; i++) {
+    const m = lines[i].match(/^a=fmtp:(\d+)\s+(.*)$/);
+    if (!m || !targetPts.has(m[1])) continue;
+    const pt = m[1];
+    foundFmtp.add(pt);
+    const rawParams = m[2].split(';').filter(Boolean);
+    const paramMap = new Map();
+    for (const pair of rawParams) {
+      const eq = pair.indexOf('=');
+      if (eq === -1) paramMap.set(pair.trim(), '');
+      else paramMap.set(pair.slice(0, eq).trim(), pair.slice(eq + 1).trim());
+    }
+    paramMap.set('x-google-start-bitrate', String(startKbps));
+    paramMap.set('x-google-min-bitrate', String(minKbps));
+    paramMap.set('x-google-max-bitrate', String(maxKbps));
+    const serialized = Array.from(paramMap.entries())
+      .map(([k, v]) => (v === '' ? k : `${k}=${v}`))
+      .join(';');
+    lines[i] = `a=fmtp:${pt} ${serialized}`;
+  }
+
+  // Para codecs sem linha a=fmtp prévia, adiciona logo após a=rtpmap
+  for (let i = videoEnd - 1; i > videoIdx; i--) {
+    const m = lines[i].match(/^a=rtpmap:(\d+)\s+/);
+    if (m && targetPts.has(m[1]) && !foundFmtp.has(m[1])) {
+      lines.splice(
+        i + 1,
+        0,
+        `a=fmtp:${m[1]} x-google-start-bitrate=${startKbps};x-google-min-bitrate=${minKbps};x-google-max-bitrate=${maxKbps}`
+      );
+      videoEnd++;
+    }
+  }
+
+  // Garante linha b=AS:<maxKbps> na seção de vídeo (sem duplicar)
+  let hasBLine = false;
+  let cLineIdx = -1;
+  for (let i = videoIdx + 1; i < videoEnd; i++) {
+    if (lines[i].startsWith('b=AS:')) {
+      lines[i] = `b=AS:${maxKbps}`;
+      hasBLine = true;
+      break;
+    }
+    if (lines[i].startsWith('c=')) {
+      cLineIdx = i;
+    }
+  }
+  if (!hasBLine && cLineIdx !== -1) {
+    lines.splice(cLineIdx + 1, 0, `b=AS:${maxKbps}`);
+  }
+
+  return lines.join('\r\n');
+}
+
+function optimizeSdp(sdp, videoBitrate = null) {
+  return optimizeVideoSdp(optimizeOpusSdp(sdp), videoBitrate);
+}
+
 export class RtcManager {
   constructor({
     iceServers = [],
@@ -76,6 +217,7 @@ export class RtcManager {
     this.onPeerStats = onPeerStats || (() => {});
     this.peers = new Map(); // peerId -> { pc, iceQueue, remoteStream, remoteScreenStream, screenSenders, ... }
     this.statsTimer = null;
+    this.activeVideoBitrate = null;
   }
 
   setIceServers(iceServers) {
@@ -289,7 +431,7 @@ export class RtcManager {
           iceRestart: true,
           offerToReceiveAudio: true
         });
-        const tuned = { type: offer.type, sdp: optimizeOpusSdp(offer.sdp) };
+        const tuned = { type: offer.type, sdp: optimizeSdp(offer.sdp, this.activeVideoBitrate) };
         await current.pc.setLocalDescription(tuned);
         this.sendSignal(peerId, { kind: 'offer', sdp: current.pc.localDescription });
       } catch (err) {
@@ -311,7 +453,7 @@ export class RtcManager {
       const offer = await entry.pc.createOffer({
         offerToReceiveAudio: true
       });
-      const tuned = { type: offer.type, sdp: optimizeOpusSdp(offer.sdp) };
+      const tuned = { type: offer.type, sdp: optimizeSdp(offer.sdp, this.activeVideoBitrate) };
       await entry.pc.setLocalDescription(tuned);
       this.sendSignal(peerId, { kind: 'offer', sdp: entry.pc.localDescription });
     } catch (err) {
@@ -329,7 +471,7 @@ export class RtcManager {
         await this.flushIceQueue(entry);
 
         const answer = await entry.pc.createAnswer();
-        const tuned = { type: answer.type, sdp: optimizeOpusSdp(answer.sdp) };
+        const tuned = { type: answer.type, sdp: optimizeSdp(answer.sdp, this.activeVideoBitrate) };
         await entry.pc.setLocalDescription(tuned);
         this.sendSignal(fromId, { kind: 'answer', sdp: entry.pc.localDescription });
       } else if (data.kind === 'answer') {
@@ -378,7 +520,7 @@ export class RtcManager {
           await audioSender.replaceTrack(audioTrack);
           try {
             const offer = await entry.pc.createOffer({ offerToReceiveAudio: true });
-            const tuned = { type: offer.type, sdp: optimizeOpusSdp(offer.sdp) };
+            const tuned = { type: offer.type, sdp: optimizeSdp(offer.sdp, this.activeVideoBitrate) };
             await entry.pc.setLocalDescription(tuned);
             this.sendSignal(peerId, { kind: 'offer', sdp: entry.pc.localDescription });
           } catch (err) {
@@ -391,7 +533,7 @@ export class RtcManager {
         entry.pc.addTrack(audioTrack, localStream);
         try {
           const offer = await entry.pc.createOffer({ offerToReceiveAudio: true });
-          const tuned = { type: offer.type, sdp: optimizeOpusSdp(offer.sdp) };
+          const tuned = { type: offer.type, sdp: optimizeSdp(offer.sdp, this.activeVideoBitrate) };
           await entry.pc.setLocalDescription(tuned);
           this.sendSignal(peerId, { kind: 'offer', sdp: entry.pc.localDescription });
         } catch (err) {
@@ -408,7 +550,7 @@ export class RtcManager {
           iceRestart: true,
           offerToReceiveAudio: true
         });
-        const tuned = { type: offer.type, sdp: optimizeOpusSdp(offer.sdp) };
+        const tuned = { type: offer.type, sdp: optimizeSdp(offer.sdp, this.activeVideoBitrate) };
         await entry.pc.setLocalDescription(tuned);
         this.sendSignal(peerId, { kind: 'offer', sdp: entry.pc.localDescription });
       } catch (err) {
@@ -424,6 +566,11 @@ export class RtcManager {
       if (!params.encodings || params.encodings.length === 0) {
         params.encodings = [{}];
       }
+      // Mantém a resolução nativa nítida desde o primeiro frame (não derruba para 360p/240p!)
+      params.degradationPreference = 'maintain-resolution';
+      params.encodings[0].scaleResolutionDownBy = 1.0;
+      params.encodings[0].priority = 'high';
+      params.encodings[0].networkPriority = 'high';
       if (Number.isFinite(maxBitrate) && maxBitrate > 0) {
         params.encodings[0].maxBitrate = Math.round(maxBitrate);
       }
@@ -446,7 +593,7 @@ export class RtcManager {
     entry.negotiating = true;
     try {
       const offer = await entry.pc.createOffer();
-      const tuned = { type: offer.type, sdp: optimizeOpusSdp(offer.sdp) };
+      const tuned = { type: offer.type, sdp: optimizeSdp(offer.sdp, this.activeVideoBitrate) };
       await entry.pc.setLocalDescription(tuned);
       this.sendSignal(peerId, { kind: 'offer', sdp: entry.pc.localDescription });
     } catch (err) {
@@ -463,6 +610,7 @@ export class RtcManager {
   async attachScreenToPeer(peerId, screenStream, { maxBitrate, maxFramerate } = {}) {
     const entry = this.peers.get(peerId);
     if (!entry || !entry.pc || !screenStream) return false;
+    this.activeVideoBitrate = { maxBitrate, maxFramerate };
 
     // Remove senders antigos se já estava enviando para este peer
     if (entry.screenSenders.length > 0) {
@@ -515,6 +663,7 @@ export class RtcManager {
   }
 
   async updateScreenEncoding({ maxBitrate, maxFramerate } = {}) {
+    this.activeVideoBitrate = { maxBitrate, maxFramerate };
     const tasks = [];
     for (const entry of this.peers.values()) {
       for (const sender of entry.screenSenders || []) {
