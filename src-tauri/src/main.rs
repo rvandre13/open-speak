@@ -73,6 +73,12 @@ extern "system" {
 }
 
 #[cfg(target_os = "windows")]
+#[link(name = "shell32")]
+extern "system" {
+    fn SHChangeNotify(w_event_id: i32, u_flags: u32, dw_item1: *const c_void, dw_item2: *const c_void);
+}
+
+#[cfg(target_os = "windows")]
 #[repr(C)]
 struct FileTime {
     low: u32,
@@ -755,6 +761,81 @@ fn stop_native_screen_capture(capture_state: State<'_, NativeCaptureState>) {
     capture_state.stop_active();
 }
 
+#[cfg(target_os = "windows")]
+fn cleanup_legacy_open_speak_install() {
+    use std::os::windows::process::CommandExt;
+    use std::path::PathBuf;
+    use std::process::Command;
+
+    std::thread::spawn(|| {
+        // Pequeno atraso para garantir que qualquer processo antigo já finalizou após a atualização
+        std::thread::sleep(Duration::from_millis(800));
+
+        let cur_exe = std::env::current_exe().ok();
+        let mut cleaned_any = false;
+
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            let sm_programs = PathBuf::from(&appdata)
+                .join("Microsoft")
+                .join("Windows")
+                .join("Start Menu")
+                .join("Programs");
+            let old_lnk = sm_programs.join("Open Speak.lnk");
+            if old_lnk.exists() && std::fs::remove_file(&old_lnk).is_ok() {
+                cleaned_any = true;
+            }
+            let old_dir = sm_programs.join("Open Speak");
+            if old_dir.exists() && std::fs::remove_dir_all(&old_dir).is_ok() {
+                cleaned_any = true;
+            }
+        }
+
+        if let Ok(profile) = std::env::var("USERPROFILE") {
+            let desktop_lnk = PathBuf::from(&profile).join("Desktop").join("Open Speak.lnk");
+            if desktop_lnk.exists() && std::fs::remove_file(&desktop_lnk).is_ok() {
+                cleaned_any = true;
+            }
+        }
+
+        if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+            let old_install = PathBuf::from(&local_app).join("Open Speak");
+            let running_inside_old = cur_exe
+                .as_ref()
+                .map(|p| p.starts_with(&old_install))
+                .unwrap_or(false);
+            if !running_inside_old && old_install.exists() {
+                if std::fs::remove_dir_all(&old_install).is_ok() {
+                    cleaned_any = true;
+                }
+            }
+        }
+
+        if cleaned_any {
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let _ = Command::new("reg")
+                .args([
+                    "delete",
+                    r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Open Speak",
+                    "/f",
+                ])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output();
+            let _ = Command::new("reg")
+                .args(["delete", r"HKCU\Software\Open Speak", "/f"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output();
+
+            unsafe {
+                // SHCNE_ASSOCCHANGED (0x08000000) força atualização do cache de ícones do Windows
+                SHChangeNotify(0x0800_0000, 0, std::ptr::null(), std::ptr::null());
+            }
+        }
+    });
+}
+
+#[cfg(not(target_os = "windows"))]
+fn cleanup_legacy_open_speak_install() {}
+
 fn show_main_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.unminimize();
@@ -815,6 +896,7 @@ fn main() {
             stop_native_screen_capture
         ])
         .setup(move |app| {
+            cleanup_legacy_open_speak_install();
             start_mouse_shortcut_watcher(app.handle().clone(), Arc::clone(&mouse_shortcuts));
             let show_item = MenuItem::with_id(app, "show", "Abrir Ricardinho Speak", true, None::<&str>)?;
             let mute_item = MenuItem::with_id(app, "mute", "Mutar / Desmutar Microfone", true, None::<&str>)?;

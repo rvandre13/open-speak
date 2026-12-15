@@ -9,6 +9,9 @@
 
 ---
 
+## Concluído (`v3.0.1`)
+- [x] **Correção do atalho antigo "Open Speak" no Menu Iniciar e loop de reinstalação:** adicionados hook NSIS pós-instalação (`src-tauri/nsis/hooks.nsh`) e limpeza automática na inicialização do app para remover automaticamente os atalhos antigos do **"Open Speak"** (Menu Iniciar e Área de Trabalho), a pasta legada `%LOCALAPPDATA%\Open Speak` (que mantinha o executável antigo `v2.8.1`), a entrada duplicada em Aplicativos Instalados e atualizar o cache de ícones do Windows.
+
 ## Concluído (`v3.0.0`)
 - [x] **Seletor Nativo de Live Estilo Discord (Desktop Windows):** modal dedicado com abas **`Aplicativos / Jogos`** e **`Telas`** mostrando miniaturas ao vivo em Rust (`xcap`), sem precisar abrir a janela padrão do navegador (com botão opcional de fallback se quiser).
 - [x] **Áudio da Live SEM ECO da Call (WASAPI Process Loopback nativo):** ao compartilhar um **Aplicativo/Jogo**, captura exclusivamente o som daquele jogo (`INCLUDE_TARGET_PROCESS_TREE`); ao compartilhar **Tela inteira**, captura todo o som do PC excluindo automaticamente o processo do Ricardinho Speak (`EXCLUDE_TARGET_PROCESS_TREE`), eliminando 100% do eco das vozes dos colegas na live!
