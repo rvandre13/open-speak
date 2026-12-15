@@ -59,6 +59,7 @@ export class AudioEngine {
     this.ttsVoiceURI = 'neural:pt-BR-FranciscaNeural';
     this.ttsServerOrigin = '';
     this.ttsVolume = 0.75;
+    this.cueVolume = 0.75;
     this.ttsBlobCache = new Map(); // key -> objectUrl
     this.currentTtsAudio = null;
     this.micTesting = false;
@@ -796,7 +797,7 @@ export class AudioEngine {
     return this.peerVolumes.has(peerId) ? this.peerVolumes.get(peerId) : 1;
   }
 
-  setNotificationConfig({ mode, announceNicknames, voiceURI, volume, serverOrigin } = {}) {
+  setNotificationConfig({ mode, announceNicknames, voiceURI, volume, cueVolume, serverOrigin } = {}) {
     if (mode && ['off', 'beeps', 'voice'].includes(mode)) {
       this.notificationMode = mode;
       this.cuesEnabled = mode !== 'off';
@@ -812,6 +813,9 @@ export class AudioEngine {
     }
     if (typeof volume === 'number') {
       this.ttsVolume = Math.max(0.1, Math.min(1, volume));
+    }
+    if (typeof cueVolume === 'number' && Number.isFinite(cueVolume)) {
+      this.cueVolume = Math.max(0, Math.min(2, cueVolume));
     }
   }
 
@@ -988,6 +992,7 @@ export class AudioEngine {
 
   playCue(type, retried = false, force = false) {
     if (this.notificationMode === 'off' || !this.cuesEnabled || !this.ctx) return;
+    if (this.cueVolume <= 0.001) return;
     if ((this.deafened || this.channelDeafened) && !force && type !== 'deafen' && type !== 'undeafen') return;
     if (this.ctx.state === 'suspended' && !retried) {
       this.ctx.resume().then(() => this.playCue(type, true, force)).catch(() => {});
@@ -1011,6 +1016,7 @@ export class AudioEngine {
     const notes = patterns[type];
     if (!notes) return;
 
+    const peakGain = Math.max(0.001, 0.1 * this.cueVolume);
     for (const [freq, offset, duration] of notes) {
       const osc = this.ctx.createOscillator();
       const gain = this.ctx.createGain();
@@ -1018,7 +1024,7 @@ export class AudioEngine {
       osc.frequency.setValueAtTime(freq, now + offset);
 
       gain.gain.setValueAtTime(0.0001, now + offset);
-      gain.gain.linearRampToValueAtTime(0.075, now + offset + 0.008);
+      gain.gain.linearRampToValueAtTime(peakGain, now + offset + 0.008);
       gain.gain.exponentialRampToValueAtTime(0.0001, now + offset + duration);
 
       osc.connect(gain);

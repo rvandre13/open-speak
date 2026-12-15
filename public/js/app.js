@@ -1,4 +1,4 @@
-import { AudioEngine } from './audio.js?v=23';
+import { AudioEngine } from './audio.js?v=27';
 import { RtcManager } from './rtc.js?v=26';
 
 const PREFS_KEY = 'openspeak_prefs_v1';
@@ -38,6 +38,7 @@ const DEFAULT_PREFS = {
   announceNicknames: true,
   ttsVoiceURI: 'neural:pt-BR-FranciscaNeural',
   ttsVolume: 75,
+  cueVolume: 75,
   masterVolume: 100,
   telemetryEnabled: true,
   telemetryScope: 'app', // 'app' | 'system'
@@ -484,6 +485,11 @@ const el = {
   btnTestTts: document.getElementById('btn-test-tts'),
   sliderTtsVol: document.getElementById('slider-tts-vol'),
   ttsVolLabel: document.getElementById('tts-vol-label'),
+  cueNotifControls: document.getElementById('cue-notif-controls'),
+  sliderCueVol: document.getElementById('slider-cue-vol'),
+  cueVolLabel: document.getElementById('cue-vol-label'),
+  btnTestMuteCue: document.getElementById('btn-test-mute-cue'),
+  btnTestDeafenCue: document.getElementById('btn-test-deafen-cue'),
   btnMicTest: document.getElementById('btn-mic-test'),
   btnRefreshDevices: document.getElementById('btn-refresh-devices'),
   settingsTabAudio: document.getElementById('settings-tab-audio'),
@@ -863,7 +869,8 @@ function applyPrefsToAudioAndUi() {
     mode: prefs.notificationMode,
     announceNicknames: prefs.announceNicknames,
     voiceURI: prefs.ttsVoiceURI,
-    volume: prefs.ttsVolume / 100
+    volume: prefs.ttsVolume / 100,
+    cueVolume: (Number.isFinite(Number(prefs.cueVolume)) ? Number(prefs.cueVolume) : 75) / 100
   });
   audio.setMasterVolume(prefs.masterVolume / 100);
 
@@ -901,6 +908,9 @@ function applyPrefsToAudioAndUi() {
   el.checkAnnounceNick.checked = prefs.announceNicknames;
   el.sliderTtsVol.value = String(prefs.ttsVolume);
   el.ttsVolLabel.textContent = `${prefs.ttsVolume}%`;
+  const cueVolPct = Number.isFinite(Number(prefs.cueVolume)) ? Number(prefs.cueVolume) : 75;
+  if (el.sliderCueVol) el.sliderCueVol.value = String(cueVolPct);
+  if (el.cueVolLabel) el.cueVolLabel.textContent = cueVolPct === 0 ? '0% (Mudo)' : `${cueVolPct}%`;
   if (el.checkTelemetryEnabled) el.checkTelemetryEnabled.checked = Boolean(prefs.telemetryEnabled);
   if (el.checkTelemetryVoice) el.checkTelemetryVoice.checked = Boolean(prefs.telemetryShowVoicePing);
   if (el.checkTelemetryCpu) el.checkTelemetryCpu.checked = Boolean(prefs.telemetryShowCpu);
@@ -920,6 +930,7 @@ function applyPrefsToAudioAndUi() {
     btn.classList.toggle('active', btn.dataset.notifMode === prefs.notificationMode);
   });
   el.voiceNotifControls.classList.toggle('hidden', prefs.notificationMode !== 'voice');
+  el.cueNotifControls?.classList.toggle('hidden', prefs.notificationMode === 'off');
   el.aiNoiseControls.classList.toggle('hidden', prefs.noiseProfile !== 'ai-gamer');
   el.vadControls.classList.toggle('hidden', prefs.mode !== 'vad');
   el.pttControls.classList.toggle('hidden', prefs.mode !== 'ptt');
@@ -5708,6 +5719,32 @@ el.sliderTtsVol.addEventListener('input', () => {
   audio.setNotificationConfig({ volume: prefs.ttsVolume / 100 });
   el.ttsVolLabel.textContent = `${prefs.ttsVolume}%`;
   savePrefs(prefs);
+});
+
+el.sliderCueVol?.addEventListener('input', () => {
+  prefs.cueVolume = Number(el.sliderCueVol.value);
+  audio.setNotificationConfig({ cueVolume: prefs.cueVolume / 100 });
+  if (el.cueVolLabel) {
+    el.cueVolLabel.textContent = prefs.cueVolume === 0 ? '0% (Mudo)' : `${prefs.cueVolume}%`;
+  }
+  savePrefs(prefs);
+});
+
+el.sliderCueVol?.addEventListener('change', async () => {
+  await audio.ensureContext();
+  if (prefs.cueVolume > 0) {
+    audio.playCue('mute', false, true);
+  }
+});
+
+el.btnTestMuteCue?.addEventListener('click', async () => {
+  await audio.ensureContext();
+  audio.playCue('mute', false, true);
+});
+
+el.btnTestDeafenCue?.addEventListener('click', async () => {
+  await audio.ensureContext();
+  audio.playCue('deafen', false, true);
 });
 
 el.btnTestTts.addEventListener('click', () => {

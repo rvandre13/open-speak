@@ -9,6 +9,9 @@
 
 ---
 
+## Concluído (`v2.8.1`)
+- [x] **Regulagem de volume do som de Mute (Microfone e Áudio):** novo controle deslizante (`0%` mudo até `200%`) em **Configurações → Áudio e Atalhos** com prévia automática ao soltar e botões **`Testar Mic`** / **`Testar Áudio`**.
+
 ## Concluído (`v2.8.0`)
 - [x] **Compartilhamento de Tela (Live P2P sob demanda — 0% de peso quando desligado):** botão **`Tela`** no dock de voz com seletor de **Resolução** (`480p`, `720p HD`, `1080p FHD`), **FPS** (`15`, `30`, `60 FPS`), opção de **áudio da tela/jogo** e ajuste de qualidade/FPS ao vivo sem derrubar a live.
 - [x] **Economia total de CPU/GPU/Servidor:** transmissão P2P direta apenas para quem clicar em **`Assistir`** (badge **`AO VIVO`** na árvore de canais e barra superior), com **zero tráfego de vídeo no servidor Render**, controle de volume independente da live, modo tela cheia (`⛶`) e liberação imediata de memória/GPU ao parar ou fechar.
